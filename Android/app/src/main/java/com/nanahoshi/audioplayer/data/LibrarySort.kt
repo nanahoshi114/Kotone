@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 enum class LibrarySort {
     NAME,
     ADDED,
+    RECENT_PLAYED,
+    RELEASE_DATE,
 }
 
 class LibraryPreferences(context: Context) {
@@ -26,16 +28,18 @@ class LibraryPreferences(context: Context) {
 
     fun toggle() {
         val next = if (sortFlow.value == LibrarySort.NAME) LibrarySort.ADDED else LibrarySort.NAME
+        setSort(next)
+    }
+
+    fun setSort(next: LibrarySort) {
         prefs.edit().putString(KEY, next.name).apply()
         sortFlow.set(next)
     }
 
-    private fun read(): LibrarySort =
-        if (prefs.getString(KEY, LibrarySort.ADDED.name) == LibrarySort.NAME.name) {
-            LibrarySort.NAME
-        } else {
-            LibrarySort.ADDED
-        }
+    private fun read(): LibrarySort {
+        val raw = prefs.getString(KEY, null)
+        return LibrarySort.entries.firstOrNull { it.name == raw } ?: LibrarySort.ADDED
+    }
 
     private companion object {
         const val KEY = "sort"
@@ -46,11 +50,11 @@ class LibraryPreferences(context: Context) {
 @JvmName("sortedFoldersForLibrary")
 fun List<FolderEntity>.sortedForLibrary(sort: LibrarySort): List<FolderEntity> = when (sort) {
     LibrarySort.NAME -> sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
-    LibrarySort.ADDED -> sortedByDescending { it.addedAt }
+    else -> sortedByDescending { it.addedAt }
 }
 
 @JvmName("sortedTracksForLibrary")
 fun List<TrackEntity>.sortedForLibrary(sort: LibrarySort): List<TrackEntity> = when (sort) {
     LibrarySort.NAME -> sortedWith(compareBy({ it.title.lowercase() }, { it.id }))
-    LibrarySort.ADDED -> sortedByDescending { it.addedAt }
+    else -> sortedByDescending { it.addedAt }
 }

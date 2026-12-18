@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
@@ -36,7 +35,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.key
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -84,13 +82,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanahoshi.audioplayer.playback.playbackProgress
-import com.nanahoshi.audioplayer.ui.components.AppFilterChip
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalIconButton
 import com.nanahoshi.audioplayer.ui.components.CoverImage
-import com.nanahoshi.audioplayer.ui.components.DropdownFilterButton
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
@@ -101,7 +97,6 @@ import com.nanahoshi.audioplayer.ui.components.formatDuration
 import com.nanahoshi.audioplayer.ui.components.pressScale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.nanahoshi.audioplayer.data.LibrarySort
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.ui.CollapsingTop
@@ -142,6 +137,9 @@ fun LibraryScreen(
     }
     val offline by viewModel.offlineOnly.collectAsStateWithLifecycle()
     val subtitlesOnly by viewModel.withSubtitlesOnly.collectAsStateWithLifecycle()
+    val completionFilter by viewModel.completionFilter.collectAsStateWithLifecycle()
+    val activeFacet by viewModel.activeFacet.collectAsStateWithLifecycle()
+    val availableFacets by viewModel.availableFacets.collectAsStateWithLifecycle()
     val listKey = libraryListKey(folderId, sourceFilter, searchQuery).copy(
         offlineOnly = offline, withSubtitlesOnly = subtitlesOnly,
     )
@@ -167,6 +165,9 @@ fun LibraryScreen(
     val coroutineScope = rememberCoroutineScope()
     var expandedWorkHits by remember(searchQuery) { mutableStateOf(emptySet<Long>()) }
     var importSheetOpen by remember { mutableStateOf(false) }
+    var filterSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var facetSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var returnToFilterSheetAfterFacets by rememberSaveable { mutableStateOf(false) }
     var manualImportOpen by rememberSaveable { mutableStateOf(false) }
     var manualImportInput by remember { mutableStateOf("") }
     var pickingPlaylist by remember { mutableStateOf(false) }
@@ -230,6 +231,25 @@ fun LibraryScreen(
         }
     }
 
+    val isRoot = folderId == null
+    val activeFilterCount = countActiveLibraryFilters(
+        isRoot = isRoot,
+        sourceFilter = sourceFilter,
+        offlineOnly = offline,
+        withSubtitlesOnly = subtitlesOnly,
+        completionFilter = completionFilter,
+        activeFacet = activeFacet,
+    )
+    val hasActiveFilters = activeFilterCount > 0
+    val clearFiltersAction: () -> Unit = {
+        viewModel.clearExtraFilters()
+        if (isRoot) {
+            viewModel.setSourceFilter(LibrarySourceFilter.ALL)
+            viewModel.setCompletionFilter(WorkCompletionFilter.ALL)
+            viewModel.setFacetFilter(null)
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
     CollapsingTop(
         resetKey = folderId,
@@ -246,68 +266,31 @@ fun LibraryScreen(
                 SearchField(
                     value = searchQuery,
                     onValueChange = viewModel::updateSearch,
-                    placeholder = stringResource(if (folderId == null) R.string.library_search_hint_root else R.string.library_search_hint_folder),
+                    placeholder = stringResource(if (isRoot) R.string.library_search_hint_root else R.string.library_search_hint_folder),
                     modifier = Modifier.weight(1f),
                 )
-                LibrarySortMenu(sort) { if (sort != it) viewModel.toggleSort() }
-            }
-            val filters = if (folderId == null) {
-                listOf(
-                    LibrarySourceFilter.ALL to stringResource(R.string.library_filter_all),
-                    LibrarySourceFilter.BILIBILI to stringResource(R.string.library_filter_bilibili),
-                    LibrarySourceFilter.YOUTUBE to "YouTube",
-                    LibrarySourceFilter.ASMR to stringResource(R.string.library_filter_online),
-                    LibrarySourceFilter.LOCAL to stringResource(R.string.library_filter_local),
+                LibraryFilterButton(
+                    activeCount = activeFilterCount,
+                    onClick = { filterSheetOpen = true },
                 )
-            } else {
-                emptyList()
+                LibrarySortMenu(sort, viewModel::setSort)
             }
-            LazyRow(
-                Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(filters, key = { it.first.name }) { (filter, label) ->
-                    AppFilterChip(
-                        selected = sourceFilter == filter,
-                        onClick = { viewModel.setSourceFilter(filter) },
-                        label = label,
-                    )
-                }
-                item(key = "filter-prefix") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (filters.isNotEmpty()) {
-                            Box(
-                                Modifier
-                                    .padding(end = 4.dp)
-                                    .width(1.dp)
-                                    .height(18.dp)
-                                    .background(MaterialTheme.colorScheme.outlineVariant),
-                            )
-                        }
-                        LibraryFilterPrefix(active = offline || subtitlesOnly)
-                    }
-                }
-                item(key = "filter-offline-only") {
-                    AppFilterChip(
-                        selected = offline,
-                        onClick = viewModel::toggleOfflineOnly,
-                        label = stringResource(R.string.library_filter_offline),
-                        leadingIcon = filterSelectedCheckIcon(offline),
-                    )
-                }
-                item(key = "filter-with-subtitles") {
-                    AppFilterChip(
-                        selected = subtitlesOnly,
-                        onClick = viewModel::toggleWithSubtitlesOnly,
-                        label = stringResource(R.string.library_filter_with_subtitles),
-                        leadingIcon = filterSelectedCheckIcon(subtitlesOnly),
-                    )
-                }
+            if (activeFilterCount > 0) {
+                LibraryActiveFiltersRow(
+                    isRoot = isRoot,
+                    sourceFilter = sourceFilter,
+                    offlineOnly = offline,
+                    withSubtitlesOnly = subtitlesOnly,
+                    completionFilter = completionFilter,
+                    activeFacet = activeFacet,
+                    activeFilterCount = activeFilterCount,
+                    onSelectSource = viewModel::setSourceFilter,
+                    onClearOffline = { viewModel.setOfflineOnly(false) },
+                    onClearSubtitlesOnly = { viewModel.setWithSubtitlesOnly(false) },
+                    onSelectCompletion = viewModel::setCompletionFilter,
+                    onClearFacet = { viewModel.setFacetFilter(null) },
+                    onClearAll = clearFiltersAction,
+                )
             }
         },
         pinned = {
@@ -321,11 +304,6 @@ fun LibraryScreen(
         if (listing == null) {
             Box(topInset.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingState() }
         } else if (isEmpty) {
-            val hasActiveFilters = offline || subtitlesOnly || (folderId == null && sourceFilter != LibrarySourceFilter.ALL)
-            val clearFiltersAction: () -> Unit = {
-                viewModel.clearExtraFilters()
-                if (folderId == null) viewModel.setSourceFilter(LibrarySourceFilter.ALL)
-            }
             if (listKey.isSearching) {
                 Column(
                     modifier = topInset
@@ -519,6 +497,50 @@ fun LibraryScreen(
             ),
         )
     }
+    }
+
+    if (filterSheetOpen) {
+        LibraryFilterBottomSheet(
+            isRoot = isRoot,
+            sourceFilter = sourceFilter,
+            offlineOnly = offline,
+            withSubtitlesOnly = subtitlesOnly,
+            completionFilter = completionFilter,
+            activeFacet = activeFacet,
+            availableFacets = availableFacets,
+            activeFilterCount = activeFilterCount,
+            onSelectSource = viewModel::setSourceFilter,
+            onToggleOffline = viewModel::toggleOfflineOnly,
+            onToggleSubtitlesOnly = viewModel::toggleWithSubtitlesOnly,
+            onSelectCompletion = viewModel::setCompletionFilter,
+            onOpenFacets = {
+                filterSheetOpen = false
+                returnToFilterSheetAfterFacets = true
+                facetSheetOpen = true
+            },
+            onClearFacet = { viewModel.setFacetFilter(null) },
+            onClearAll = clearFiltersAction,
+            onDismiss = { filterSheetOpen = false },
+        )
+    }
+
+    if (facetSheetOpen && isRoot) {
+        LibraryFacetsBottomSheet(
+            availableFacets = availableFacets,
+            activeFacet = activeFacet,
+            onSelect = { selected ->
+                viewModel.setFacetFilter(selected)
+                facetSheetOpen = false
+                returnToFilterSheetAfterFacets = false
+            },
+            onDismiss = {
+                facetSheetOpen = false
+                if (returnToFilterSheetAfterFacets && isRoot) {
+                    filterSheetOpen = true
+                }
+                returnToFilterSheetAfterFacets = false
+            },
+        )
     }
 
     if (importSheetOpen) {
@@ -998,16 +1020,4 @@ private fun InlineWorkHitsCard(
             }
         }
     }
-}
-
-@Composable
-private fun LibrarySortMenu(sort: LibrarySort, onChoose: (LibrarySort) -> Unit) {
-    DropdownFilterButton(
-        options = LibrarySort.entries,
-        selected = sort,
-        optionLabel = { stringResource(if (it == LibrarySort.NAME) R.string.library_sort_name else R.string.library_sort_added) },
-        onSelect = onChoose,
-        icon = Icons.AutoMirrored.Filled.Sort,
-        iconContentDescription = stringResource(if (sort == LibrarySort.NAME) R.string.a11y_sort_name else R.string.a11y_sort_added),
-    )
 }

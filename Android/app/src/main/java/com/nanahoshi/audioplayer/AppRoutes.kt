@@ -53,6 +53,7 @@ internal object Routes {
     const val ModelSettings = "settings/models"
     const val CacheSettings = "settings/cache"
     const val Appearance = "settings/appearance"
+    const val Diagnostics = "settings/diagnostics"
     const val About = "settings/about"
     const val Purchases = "purchases"
     const val NowPlaying = "now"

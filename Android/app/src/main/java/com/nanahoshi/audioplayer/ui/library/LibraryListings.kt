@@ -1,5 +1,15 @@
 package com.nanahoshi.audioplayer.ui.library
 
+import com.nanahoshi.audioplayer.data.ContentIdentity
+import com.nanahoshi.audioplayer.data.HiddenEntries
+import com.nanahoshi.audioplayer.data.LibraryRepository
+import com.nanahoshi.audioplayer.data.WorkEntryIndex
+import com.nanahoshi.audioplayer.data.entryWorkKey
+import com.nanahoshi.audioplayer.data.isVisibleWorkChild
+import com.nanahoshi.audioplayer.data.preferredProgress
+import com.nanahoshi.audioplayer.data.workEntryIndex
+import com.nanahoshi.audioplayer.data.db.ListeningProgressEntity
+import com.nanahoshi.audioplayer.data.db.WorkListeningPrefEntity
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -107,6 +117,7 @@ internal fun searchListing(
     tracks: List<TrackEntity>,
     files: List<LibraryFileEntity>,
     scopeFolderId: Long? = null,
+    facts: Map<Long, WorkFacts> = LibraryMetadata().update(folders).facts,
 ): LibraryListing {
     val byId = folders.associateBy { it.id }
     val scope = if (scopeFolderId == null) null else {
@@ -145,7 +156,7 @@ internal fun searchListing(
         val tagMatch = folder.asmrSourceId != null &&
             !rjMatch &&
             !nameMatch &&
-            folder.workTags().any { it.contains(query, ignoreCase = true) }
+            facts[folder.id]?.run { (tags + vas + circle + title).any { it.contains(query, true) } } == true
         if (rjMatch || nameMatch || tagMatch) addFolder(folder)
     }
 
@@ -153,7 +164,7 @@ internal fun searchListing(
     val directTracks = mutableListOf<TrackEntity>()
     tracks.forEach { track ->
         if (scope != null && track.folderId !in scope) return@forEach
-        if (!track.title.contains(query, ignoreCase = true)) return@forEach
+        if (!track.title.contains(query, true) && track.artist?.contains(query, true) != true) return@forEach
         val root = groupRoot(track.folderId)
         if (root != null) {
             workRoots[root.id] = root
@@ -189,9 +200,6 @@ internal fun workRootOf(folderId: Long?, byId: Map<Long, FolderEntity>): FolderE
     }
     return null
 }
-
-private fun FolderEntity.workTags(): List<String> =
-    WorkFacts.fromJson(workMeta)?.tags.orEmpty()
 
 internal fun FolderEntity.isOrdinaryFolder(): Boolean =
     asmrSourceId.isNullOrBlank() && asmrWorkId == null && biliBvid == null
@@ -282,7 +290,7 @@ internal fun mixedEntries(
     }
     return when (sort) {
         LibrarySort.NAME -> rows.sortedBy { it.name.lowercase() }
-        LibrarySort.ADDED -> rows.sortedByDescending { it.addedAt }
+        else -> rows.sortedByDescending { it.addedAt }
     }
 }
 
@@ -366,3 +374,146 @@ internal fun <T> offlineQueue(items: List<T>, selected: Int, playable: (T) -> Bo
     val kept = items.withIndex().filter { playable(it.value) }
     return OfflineQueue(kept.map { it.value }, items.size - kept.size, kept.indexOfFirst { it.index == selected })
 }
+
+enum class LibraryFacetKind { VA, CIRCLE, TAG }
+data class LibraryFacet(val kind: LibraryFacetKind, val name: String, val workCount: Int)
+data class LibraryFacetFilter(val kind: LibraryFacetKind, val name: String)
+enum class WorkCompletionStatus { UNSTARTED, IN_PROGRESS, COMPLETED }
+enum class WorkCompletionFilter { ALL, UNSTARTED, IN_PROGRESS, COMPLETED }
+
+internal fun WorkFacts.names(kind: LibraryFacetKind) = when (kind) {
+    LibraryFacetKind.VA -> vas
+    LibraryFacetKind.CIRCLE -> listOf(circle)
+    LibraryFacetKind.TAG -> tags
+}.map(String::trim).filter(String::isNotEmpty).distinctBy { it.lowercase() }
+
+internal data class LibraryMetadata(
+    val folders: List<FolderEntity> = emptyList(),
+    val facts: Map<Long, WorkFacts> = emptyMap(),
+) {
+    fun update(next: List<FolderEntity>): LibraryMetadata {
+        val old = folders.associateBy { it.id }
+        return LibraryMetadata(next, buildMap {
+            for (folder in next) {
+                if (folder.asmrSourceId == null || folder.workMeta == null) continue
+                val value = if (old[folder.id]?.asmrSourceId != null && old[folder.id]?.workMeta == folder.workMeta) facts[folder.id]
+                    else WorkFacts.fromJson(folder.workMeta)
+                if (value != null) put(folder.id, value)
+            }
+        })
+    }
+
+    fun facets() = LibraryFacetKind.entries.associateWith { kind ->
+        facts.values.flatMap { it.names(kind) }.groupBy { it.lowercase() }.values
+            .map { LibraryFacet(kind, it.first(), it.size) }
+            .sortedWith(compareByDescending<LibraryFacet> { it.workCount }.thenBy { it.name.lowercase() })
+    }
+}
+
+internal data class WorkActivity(val status: WorkCompletionStatus, val recent: Long?)
+
+internal fun LibraryListing.project(
+    sort: LibrarySort, metadata: LibraryMetadata, activity: Map<Long, WorkActivity>,
+    facet: LibraryFacetFilter?, completion: WorkCompletionFilter,
+): LibraryListing {
+    val filtered = facet != null || completion != WorkCompletionFilter.ALL
+    val candidates = if (!filtered) folders else folders.filter { folder ->
+        (facet == null || metadata.facts[folder.id]?.names(facet.kind)?.any { it.equals(facet.name, true) } == true) &&
+            (completion == WorkCompletionFilter.ALL || activity[folder.id]?.status?.name == completion.name)
+    }
+    val order = when (sort) {
+        LibrarySort.NAME -> compareBy<FolderEntity> { it.name.lowercase() }
+        LibrarySort.ADDED -> compareByDescending { it.addedAt }
+        LibrarySort.RECENT_PLAYED -> compareByDescending { activity[it.id]?.recent }
+        LibrarySort.RELEASE_DATE -> compareByDescending { metadata.facts[it.id]?.release?.takeIf(isoRelease::matches) }
+    }
+    val ids = candidates.mapTo(hashSetOf()) { it.id }
+    return copy(
+        folders = candidates.sortedWith(order.thenByDescending { it.addedAt }.thenBy { it.id }),
+        entries = if (filtered) emptyList() else entries,
+        workHits = workHits.filterKeys { it in ids },
+        playbackCandidates = if (filtered) emptyList() else playbackCandidates,
+    )
+}
+
+private val isoRelease = Regex("""\d{4}-\d{2}-\d{2}""")
+
+internal fun visibleWorkTracks(
+    tree: WorkEntryIndex, tracks: List<TrackEntity>, hidden: HiddenEntries,
+    pref: WorkListeningPrefEntity?, original: LibraryRepository.OriginalContents?,
+): List<TrackEntity> {
+    val default = tree.defaultPath(pref, null, hidden)
+        .takeIf { path -> path.drop(1).all { it.isVisibleWorkChild(null, original?.folders) } }
+        ?.last()
+    return tracks.filter { track ->
+        track.id !in hidden.tracks &&
+            (track.source != TrackSource.DLSITE || original == null || track.id in original.tracks) &&
+            (default == null || tree.paths[track.folderId]?.any { it.id == default.id } == true)
+    }
+}
+
+private fun ContentIdentity.legacyKey(): String? {
+    if (source != TrackSource.ASMR && source != TrackSource.DLSITE) return null
+    val code = workKey.substringAfterLast(':')
+    val old = WorkIds.canonical(code)
+    if (old == code) return null
+    val key = contentKey.replaceFirst(":$code:", ":$old:")
+    return key.takeIf { acceptsLegacy(ContentIdentity(key, workKey.removeSuffix(code) + old, source)) }
+}
+
+internal fun activityFor(
+    identities: List<ContentIdentity?>, progress: Map<String, ListeningProgressEntity>, recent: Map<String, Long>,
+): WorkActivity {
+    var completed = 0
+    var started = false
+    var latest: Long? = null
+    for (identity in identities.filterNotNull()) {
+        val key = identity.contentKey
+        val alias = identity.legacyKey()
+        val legacy = progress[alias]
+        val row = progress[key]?.let { preferredProgress(it, legacy) } ?: legacy
+        if (row?.completed == true) completed++
+        if (row != null && (row.completed || row.positionMs > 0)) started = true
+        latest = listOfNotNull(latest, row?.lastPlayedAtMs, recent[key], recent[alias]).maxOrNull()
+    }
+    val status = when {
+        !started -> WorkCompletionStatus.UNSTARTED
+        completed == identities.size -> WorkCompletionStatus.COMPLETED
+        else -> WorkCompletionStatus.IN_PROGRESS
+    }
+    return WorkActivity(status, latest)
+}
+
+internal fun AppGraph.workActivity() = combine(
+    library.observeAllFolders(), library.observeTracks(),
+    db.invalidationTracker.createFlow("hidden_work_entries", "work_listening_prefs", "dlsite_original_works",
+        "dlsite_original_entries", "japaneseasmr_download_entries", "japaneseasmr_posts", "japaneseasmr_chapter_splits", "japaneseasmr_media"),
+) { folders, tracks, _ ->
+    val byId = folders.associateBy { it.id }
+    val groups = folders.groupBy { workRootOf(it.id, byId)?.id }
+    val audio = tracks.groupBy { workRootOf(it.folderId, byId)?.id }
+    val identities = contentResolver.resolveTracks(audio.filterKeys { it != null }.values.flatten())
+    val prefs = db.history().allWorkPrefs().associateBy { it.workKey }
+    val hidden = db.history().allHiddenEntries().groupBy { it.workKey }
+    val originals = library.originalContentsByFolder()
+    groups.keys.filterNotNull().associateWith { id ->
+        val root = byId.getValue(id)
+        val rows = audio[id].orEmpty()
+        val key = root.entryWorkKey()
+        val needsAnchors = prefs[key]?.defaultFolderKey != null || hidden[key].orEmpty().any { it.targetKind == "FOLDER" }
+        val tree = workEntryIndex(root, groups.getValue(id), rows,
+            rows.mapNotNull { t -> identities[t.id]?.let { t.id to it } }.toMap(),
+            if (needsAnchors && root.asmrSourceId != null) hiddenEntries.anchors(root) else emptyMap())
+        visibleWorkTracks(tree, rows, tree.hidden(hidden[tree.workKey].orEmpty()), prefs[tree.workKey], originals[id])
+            .map { identities[it.id] }
+    }
+}.combine(combine(
+    db.invalidationTracker.createFlow("listening_progress", "recent_playback"),
+    privacyPreferences.resumeProgressEnabled, privacyPreferences.recentHistoryEnabled,
+) { _, resume, history ->
+    val progress = if (resume) db.history().allProgress().associateBy { it.contentKey } else emptyMap()
+    val recent = if (history) db.history().allRecent().associate { it.contentKey to it.playedAtMs } else emptyMap()
+    progress to recent
+}) { works, (progress, recent) ->
+    works.mapValues { activityFor(it.value, progress, recent) }
+}.flowOn(Dispatchers.IO)

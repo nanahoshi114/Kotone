@@ -184,19 +184,22 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
         WorkFill.FILLED
     }
 
+    private val attempts = MetadataAttempts()
+
     suspend fun ensureWorkMeta(folderId: Long) = withContext(Dispatchers.IO) {
         val folder = db.folders().get(folderId) ?: return@withContext
         val sourceId = folder.asmrSourceId ?: return@withContext
         val existing = WorkFacts.fromJson(folder.workMeta)
-        if (existing != null && (existing.circle.isNotBlank() || existing.vas.isNotEmpty() ||
-                existing.release.isNotBlank() || existing.asmrAvailable)
-        ) return@withContext
-        val fetched = asmr.facts(sourceId)
-        db.withTransaction {
-            val latest = db.folders().get(folderId) ?: return@withTransaction
-            if (latest.asmrSourceId != sourceId) return@withTransaction
-            val merged = fetched.fillMissingFrom(WorkFacts.fromJson(latest.workMeta))
-            db.folders().setWorkMeta(folderId, merged.toJson())
+        if (!existing.needsLibraryMeta()) return@withContext
+        attempts.run(folderId to sourceId) {
+            val fetched = asmr.facts(sourceId)
+            db.withTransaction {
+                val latest = db.folders().get(folderId) ?: return@withTransaction
+                if (latest.asmrSourceId != sourceId) return@withTransaction
+                val current = WorkFacts.fromJson(latest.workMeta)
+                val merged = (current?.fillMissingFrom(fetched) ?: fetched).copy(sourceId = sourceId)
+                if (merged != current) db.folders().setWorkMeta(folderId, merged.toJson())
+            }
         }
     }
 
@@ -763,5 +766,30 @@ internal suspend fun AppDatabase.backfillWorkMeta(folderId: Long, expectedWorkno
             incoming.copy(sourceId = sourceId, title = incoming.title.ifBlank { folder.name })
         }
         if (updated != existing) folders().setWorkMeta(folder.id, updated.toJson())
+    }
+}
+
+internal fun WorkFacts?.needsLibraryMeta() = this == null || circle.isBlank() ||
+    tags.isEmpty() || release.isBlank() || vas.isEmpty()
+
+internal class MetadataAttempts(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    // Long.MAX_VALUE reserves both in-flight and successfully completed keys.
+    private val attempts = LinkedHashMap<Pair<Long, String>, Long>()
+
+    suspend fun run(key: Pair<Long, String>, fetch: suspend () -> Unit) {
+        synchronized(attempts) {
+            val last = attempts[key]
+            if (last != null && (last == Long.MAX_VALUE || nowMs() - last < 600_000L)) return
+            attempts[key] = Long.MAX_VALUE
+        }
+        try {
+            fetch()
+        } catch (cancelled: CancellationException) {
+            synchronized(attempts) { attempts.remove(key) }
+            throw cancelled
+        } catch (failure: Exception) {
+            synchronized(attempts) { attempts[key] = nowMs() }
+            throw failure
+        }
     }
 }

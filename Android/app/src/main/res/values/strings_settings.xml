@@ -33,6 +33,8 @@
     <string name="settings_privacy_search_history_title">本地搜索历史</string>
     <string name="settings_privacy_search_history_summary">仅保存在本机便于快速复查，绝不记录剪贴板原文</string>
     <string name="settings_section_app">应用</string>
+    <string name="settings_diagnostics_title">来源与服务诊断</string>
+    <string name="settings_diagnostics_summary">只读检测各内容来源、听写与翻译服务连通状态</string>
     <string name="settings_about_title">关于</string>
     <string name="settings_about_summary">版本 %1$s · 检查更新</string>
     <string name="settings_concurrency_option">%1$d 个</string>
@@ -182,6 +184,8 @@
     <string name="settings_loudness_boost_level_summary">当前增益：%1$s（范围 0 至 +12 dB）</string>
     <string name="settings_pause_rewind_duration_title">暂停回退时长</string>
     <string name="settings_pause_rewind_duration_summary">恢复播放时自动回退 %1$d 秒</string>
+    <string name="settings_seek_step_title">快进 / 快退步长</string>
+    <string name="settings_seek_step_summary">每次快进或快退 %1$d 秒</string>
     <string name="backup_error_invalid_format">备份文件格式无效</string>
     <string name="backup_error_unsupported_version">不支持此备份版本</string>
     <string name="backup_error_file_too_large">备份文件超过 16 MB</string>
@@ -214,4 +218,51 @@
     <string name="settings_backup_import_result_counts">已合并自建播放列表 %1$d 个（新增曲目 %2$d 首）、收听进度 %3$d 条、书签 %4$d 条、字幕偏移 %5$d 条、作品偏好 %6$d 条、收藏 %7$d 条、隐藏条目 %8$d 条。</string>
     <string name="settings_backup_import_result_privacy">已合并最近播放 %1$d 条、搜索历史 %2$d 条。</string>
     <string name="settings_backup_import_result_skipped">另有 %1$d 首播放列表曲目尚未加入本机音频库，已跳过。入库后可再次导入补齐。</string>
+
+    <!-- 按作品空间占用（L02a，只读） -->
+    <string name="cache_work_storage_title">按作品空间占用</string>
+    <string name="cache_work_storage_note">以下统计应用专属存储（filesDir）中作品、普通目录和独立曲目的已下载音频、整包/切分及字幕附件占用，仅用于只读查看，不受上方「清理缓存」影响。</string>
+    <string name="cache_work_storage_total">作品存储合计 %1$s</string>
+    <string name="cache_work_storage_breakdown_audio">可重下音频 %1$s</string>
+    <string name="cache_work_storage_breakdown_archive">整包与切分 %1$s</string>
+    <string name="cache_work_storage_breakdown_extra">字幕与附件 %1$s</string>
+    <string name="cache_work_storage_empty">当前应用内尚未保存作品下载或附件文件。</string>
+    <string name="cache_work_storage_expand">展开全部（共 %1$d 部）</string>
+    <string name="cache_work_storage_collapse">收起</string>
+
+    <!-- 来源与服务诊断（T04a/b，只读） -->
+    <string name="diagnostics_title">来源与服务诊断</string>
+    <string name="a11y_diagnostics_refresh">重新检测全部服务</string>
+    <string name="diagnostics_running">正在检测连通与鉴权状态…</string>
+    <string name="diagnostics_privacy_note">仅执行只读连通与鉴权检测，不会修改登录状态、刷新凭据或上传任何音频。</string>
+    <string name="diagnostics_category_source">内容来源</string>
+    <string name="diagnostics_category_asr">听写服务</string>
+    <string name="diagnostics_category_translate">翻译平台</string>
+    <string name="diagnostics_target_asmr_one">asmr.one</string>
+    <string name="diagnostics_target_dlsite_public">DLsite 公开接口</string>
+    <string name="diagnostics_target_dlsite_account">DLsite 账号鉴权</string>
+    <string name="diagnostics_target_japanese_asmr">Japanese ASMR</string>
+    <string name="diagnostics_target_bilibili_public">B 站公开接口</string>
+    <string name="diagnostics_target_bilibili_account">B 站账号鉴权</string>
+    <string name="diagnostics_target_youtube_public">YouTube 公开接口</string>
+    <string name="diagnostics_target_youtube_account">YouTube 账号鉴权</string>
+    <string name="diagnostics_target_youtube_solver">YouTube 签名求解器</string>
+    <string name="diagnostics_target_asr_local">本机离线听写</string>
+    <string name="diagnostics_target_asr_lan">局域网听写（Qwen3-ASR）</string>
+    <string name="diagnostics_target_asr_cloud">云端听写服务</string>
+    <string name="diagnostics_target_translate_platform">当前翻译平台</string>
+    <string name="diagnostics_status_checking">检测中</string>
+    <string name="diagnostics_status_idle">未检测</string>
+    <string name="diagnostics_status_reachable">可达</string>
+    <string name="diagnostics_status_authenticated">已鉴权</string>
+    <string name="diagnostics_status_challenge">需网页验证</string>
+    <string name="diagnostics_status_permission_required">需本地网络权限</string>
+    <string name="diagnostics_status_unsupported">暂不支持</string>
+    <string name="diagnostics_status_unconfigured">未配置</string>
+    <string name="diagnostics_status_error">异常</string>
+    <string name="diagnostics_latency_ms">%1$d ms</string>
+    <string name="diagnostics_authorize_and_retest">授权并重测</string>
+    <string name="cache_work_storage_failed">作品占用统计失败</string>
+    <string name="cache_work_storage_standalone">独立曲目</string>
+    <string name="cache_work_storage_counts">可重下音频 %1$d 首 · 整包与切分 %2$d 首</string>
 </resources>

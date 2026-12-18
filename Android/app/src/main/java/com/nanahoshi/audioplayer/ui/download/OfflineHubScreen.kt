@@ -23,6 +23,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nanahoshi.audioplayer.OfflineHubTab
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.StoredKind
+import com.nanahoshi.audioplayer.data.WorkStorageTargetKind
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
@@ -42,6 +43,7 @@ internal fun OfflineHubScreen(
     onBack: () -> Unit,
     onVerifyJaDownload: (String) -> Unit = {},
     onOpenWork: (String) -> Unit = {},
+    onOpenWorkFolder: (Long, WorkStorageTargetKind) -> Unit = { _, _ -> },
     downloadViewModel: DownloadViewModel = viewModel(),
     storedViewModel: StoredFilesViewModel = viewModel(),
     cacheViewModel: CacheViewModel = viewModel(),
@@ -166,6 +168,7 @@ internal fun OfflineHubScreen(
             )
             OfflineHubTab.CACHE -> CacheSettingsBody(
                 viewModel = cacheViewModel,
+                onOpenWorkFolder = onOpenWorkFolder,
                 modifier = Modifier.weight(1f),
             )
         }

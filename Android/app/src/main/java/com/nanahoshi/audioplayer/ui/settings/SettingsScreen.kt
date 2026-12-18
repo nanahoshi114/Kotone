@@ -31,12 +31,14 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Restore
@@ -75,6 +77,7 @@ import com.nanahoshi.audioplayer.data.formatCacheBytes
 import com.nanahoshi.audioplayer.data.whisperModelLabel
 import com.nanahoshi.audioplayer.data.DOWNLOAD_CONCURRENCY_OPTIONS
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.playback.SEEK_STEP_PRESETS_SECONDS
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
@@ -96,6 +99,7 @@ fun SettingsScreen(
     onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenAccounts: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
     onBack: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -111,6 +115,7 @@ fun SettingsScreen(
     var choosingDownloadConcurrency by rememberSaveable { mutableStateOf(false) }
     var choosingLoudnessLevel by rememberSaveable { mutableStateOf(false) }
     var choosingPauseRewindSeconds by rememberSaveable { mutableStateOf(false) }
+    var choosingSeekStepSeconds by rememberSaveable { mutableStateOf(false) }
     var confirmingClearRecent by rememberSaveable { mutableStateOf(false) }
     var confirmingExportBackup by rememberSaveable { mutableStateOf(false) }
     var exportIncludePrivacy by rememberSaveable { mutableStateOf(false) }
@@ -302,6 +307,16 @@ fun SettingsScreen(
                             onClick = { choosingPauseRewindSeconds = true },
                         )
                     }
+                    HorizontalDivider()
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.Forward10, contentDescription = null) },
+                        title = stringResource(R.string.settings_seek_step_title),
+                        summary = stringResource(
+                            R.string.settings_seek_step_summary,
+                            playbackTuning.seekStepSeconds,
+                        ),
+                        onClick = { choosingSeekStepSeconds = true },
+                    )
                 }
             }
             item(key = "privacy-title") {
@@ -411,6 +426,13 @@ fun SettingsScreen(
             item(key = "about") {
                 SettingsGroup {
                     SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.NetworkCheck, contentDescription = null) },
+                        title = stringResource(R.string.settings_diagnostics_title),
+                        summary = stringResource(R.string.settings_diagnostics_summary),
+                        onClick = onOpenDiagnostics,
+                    )
+                    HorizontalDivider()
+                    SettingsNavigationRow(
                         icon = { Icon(Icons.Default.Info, contentDescription = null) },
                         title = stringResource(R.string.settings_about_title),
                         summary = stringResource(
@@ -463,6 +485,19 @@ fun SettingsScreen(
                 choosingPauseRewindSeconds = false
             },
             onDismiss = { choosingPauseRewindSeconds = false },
+        )
+    }
+    if (choosingSeekStepSeconds) {
+        SettingsRadioDialog(
+            title = stringResource(R.string.settings_seek_step_title),
+            options = SEEK_STEP_PRESETS_SECONDS,
+            selected = playbackTuning.seekStepSeconds,
+            optionTitle = { sec -> stringResource(R.string.player_seek_step_seconds_option, sec) },
+            onSelect = { sec ->
+                viewModel.setSeekStepSeconds(sec)
+                choosingSeekStepSeconds = false
+            },
+            onDismiss = { choosingSeekStepSeconds = false },
         )
     }
     if (confirmingClearRecent) {
@@ -782,6 +817,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun setLoudnessBoostLevelMb(levelMb: Int) = graph.playbackTuning.setLoudnessBoostLevelMb(levelMb)
     fun setPauseRewindEnabled(enabled: Boolean) = graph.playbackTuning.setPauseRewindEnabled(enabled)
     fun setPauseRewindSeconds(seconds: Int) = graph.playbackTuning.setPauseRewindSeconds(seconds)
+    fun setSeekStepSeconds(seconds: Int) = graph.playbackTuning.setSeekStepSeconds(seconds)
     var usedBytes by mutableStateOf<Long?>(null)
         private set
     var clearingRecentHistory by mutableStateOf(false)

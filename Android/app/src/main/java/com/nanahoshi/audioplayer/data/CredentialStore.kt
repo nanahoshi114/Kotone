@@ -179,6 +179,12 @@ class CredentialStore(context: Context) {
         secretPrefs.edit().remove(CredentialKeys.KEY_DLSITE_COOKIE).apply()
     }
 
+    internal fun qwen3Snapshot(): Pair<String?, String?> = synchronized(whisperLock) {
+        val base = plainPrefs.getString(CredentialKeys.whisperBaseKey(WHISPER_MODEL_QWEN3), null)
+        val token = secretPrefs.getString(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN3), null)
+        normalizeWhisperBase(base) to token
+    }
+
     fun whisperBaseUrl(model: String? = null): String? {
         synchronized(whisperLock) {
             migrateWhisper()

@@ -116,8 +116,15 @@ class HiddenWorkEntriesRepository(private val db: AppDatabase, private val resol
     internal suspend fun index(rootId: Long): WorkEntryIndex? {
         val root = db.folders().get(rootId) ?: return null
         val folders = db.folders().all()
+        val anchors = anchors(root)
+        val tree = workEntryIndex(root, folders, anchors = anchors)
+        val tracks = tree.paths.keys.chunked(500).flatMap { db.tracks().inFolders(it) }
+        return tree.copy(tracks = resolver.resolveTracks(tracks), parents = tracks.associate { it.id to it.folderId })
+    }
+
+    internal suspend fun anchors(root: FolderEntity): Map<Long, FolderIdentity> {
         val anchors = mutableMapOf<Long, FolderIdentity>()
-        db.japaneseAsmr().postsForRoot(rootId).forEach { post ->
+        db.japaneseAsmr().postsForRoot(root.id).forEach { post ->
             post.articleFolderId?.let { anchors[it] = FolderIdentity("ja:post:${post.postId}", emptyList()) }
         }
         root.asmrSourceId?.let { code ->
@@ -126,9 +133,7 @@ class HiddenWorkEntriesRepository(private val db: AppDatabase, private val resol
                 if (folder != null && key != null) anchors[folder] = FolderIdentity("ja_split:$code:$key", listOf("split"))
             }
         }
-        val tree = workEntryIndex(root, folders, anchors = anchors)
-        val tracks = tree.paths.keys.chunked(500).flatMap { db.tracks().inFolders(it) }
-        return tree.copy(tracks = resolver.resolveTracks(tracks), parents = tracks.associate { it.id to it.folderId })
+        return anchors
     }
 
     suspend fun setHidden(rootId: Long, kind: WorkEntryKind, id: Long, hidden: Boolean): Boolean =

@@ -17,6 +17,8 @@ import com.nanahoshi.audioplayer.data.entryWorkKey
 import com.nanahoshi.audioplayer.data.HiddenEntries
 import com.nanahoshi.audioplayer.data.WorkEntryKind
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.runningFold
+import com.nanahoshi.audioplayer.data.needsLibraryMeta
 import kotlinx.coroutines.flow.first
 import android.app.Application
 import android.content.Context
@@ -160,6 +162,27 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (id == null) kotlinx.coroutines.flow.flowOf(null) else graph.library.observeFolder(id)
     }
     val sort = graph.librarySort.sort
+    private val completion = MutableStateFlow(WorkCompletionFilter.ALL)
+    val completionFilter = completion.asStateFlow()
+    private val facet = MutableStateFlow<LibraryFacetFilter?>(null)
+    val activeFacet = facet.asStateFlow()
+    private val metadata = graph.library.observeAllFolders().runningFold(LibraryMetadata()) { index, folders ->
+        index.update(folders)
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.Eagerly, LibraryMetadata())
+    val availableFacets = metadata.map { it.facets() }.flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    private val activity = graph.workActivity().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    fun setSort(sort: LibrarySort) = graph.librarySort.setSort(sort)
+    fun setCompletionFilter(filter: WorkCompletionFilter) {
+        clearSelection()
+        completion.value = filter
+    }
+    fun setFacetFilter(filter: LibraryFacetFilter?) {
+        clearSelection()
+        facet.value = filter
+    }
+
     val playlists = graph.library.observePlaylists()
     val sourceFilter = MutableStateFlow(LibrarySourceFilter.ALL)
     val searchQuery = MutableStateFlow("")
@@ -478,9 +501,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         request.copy(listKey = request.listKey.copy(offlineOnly = offline, withSubtitlesOnly = subtitles))
     }.flatMapLatest { request ->
         val (folderId, filter, isSearching) = request.listKey
-        when {
-            isSearching -> acrossLibrary { folders, tracks, files ->
-                val found = searchListing(request.query, request.sort, folders, tracks, files, folderId)
+        val base = when {
+            isSearching -> combine(metadata, graph.library.observeTracks(), graph.library.observeAllFiles()) { index, tracks, files ->
+                val found = searchListing(request.query, request.sort, index.folders, tracks, files, folderId, index.facts)
                 applySearchSourceFilter(found, filter)
             }
             filter == LibrarySourceFilter.LOCAL -> combine(
@@ -504,10 +527,22 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 filteredListing(filter, request.sort, folders, tracks)
             }
             else -> graph.library.observeFolderListing(folderId, request.sort, request.workSource)
+        }
+        combine(base, metadata, activity, activeFacet, completionFilter) { list, index, states, selected, status ->
+            when {
+                folderId != null -> list
+                !isSearching &&
+                    filter == LibrarySourceFilter.ALL && (selected != null || status != WorkCompletionFilter.ALL) -> {
+                    // Facets span the library, including works filed under ordinary folders.
+                    val roots = index.folders.filter { it.asmrSourceId != null || it.biliBvid != null }
+                    list.copy(folders = roots, browsing = false).project(request.sort, index, states, selected, status)
+                }
+                else -> list.project(request.sort, index, states, selected, status)
+            }
         }.combine(graph.libraryMatches(appContext, request.listKey.offlineOnly,
             request.listKey.withSubtitlesOnly, request.workSource)) { list, matches ->
             LoadedLibraryListing(request.listKey, matches.apply(list))
-        }
+        }.flowOn(Dispatchers.IO)
     }
     val biliAuthors = graph.library.observeTracks().map { tracks ->
         tracks.filter { it.source == TrackSource.BILIBILI && it.folderId != null }
@@ -522,7 +557,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val selectedTrackIds = trackSelection.flow
     val selectedFolderIds = folderSelection.flow
     val selectedFileIds = fileSelection.flow
-    private val metaRequested = mutableSetOf<Long>()
 
     fun toggleSubtitleFiles() {
         val next = !showSubtitleFiles.value
@@ -566,17 +600,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             val listings = workLocation.map { it == null }.distinctUntilChanged()
                 .flatMapLatest { ordinary -> if (ordinary) listing else emptyFlow() }
             listings.collect { current ->
-                current.prefetchMissingMeta { folder ->
-                    if (!metaRequested.add(folder.id)) return@prefetchMissingMeta
+                if (searchQuery.value.isNotBlank() || activeFacet.value != null || completionFilter.value != WorkCompletionFilter.ALL) return@collect
+                current.prefetchMissingMeta(metadata.value.facts) { folder ->
                     viewModelScope.launch {
                         try {
-                            graph.library.ensureWorkMeta(folder.id)
+                            if (searchQuery.value.isBlank()) graph.library.ensureWorkMeta(folder.id)
                         } catch (cancelled: CancellationException) {
-                            metaRequested.remove(folder.id)
                             throw cancelled
                         } catch (_: Exception) {
-                            // 失败后放回集合，下次列表刷新还能重试，否则作品标签会永久缺失。
-                            metaRequested.remove(folder.id)
+                            // The importer owns retry timing.
                         }
                     }
                 }
@@ -726,7 +758,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         openJob = viewModelScope.launch {
             if (work) busyCounter.begin()
             try {
-                graph.library.ensureWorkMeta(folder.id)
+                try {
+                    graph.library.ensureWorkMeta(folder.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Metadata is optional; file discovery must still run.
+                }
                 if (work && graph.library.ensureWorkFiles(folder.id) == WorkFill.EMPTY) {
                     graph.show(R.string.library_work_files_not_found)
                 }
@@ -1354,9 +1392,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-internal inline fun LoadedLibraryListing.prefetchMissingMeta(fetch: (FolderEntity) -> Unit) {
+internal inline fun LoadedLibraryListing.prefetchMissingMeta(fetch: (FolderEntity) -> Unit) =
+    prefetchMissingMeta(null, fetch)
+
+internal inline fun LoadedLibraryListing.prefetchMissingMeta(facts: Map<Long, WorkFacts>?, fetch: (FolderEntity) -> Unit) {
     if (key.isSearching) return
-    listing.folders.filter { it.asmrSourceId != null && it.workMeta.isNullOrBlank() }.forEach(fetch)
+    for (folder in listing.folders) {
+        if (folder.asmrSourceId == null) continue
+        val existing = if (facts == null) WorkFacts.fromJson(folder.workMeta) else facts[folder.id]
+        if (existing.needsLibraryMeta()) fetch(folder)
+    }
 }
 
 internal fun libraryFilterFlags(offlineOnly: StateFlow<Boolean>, withSubtitlesOnly: StateFlow<Boolean>) =

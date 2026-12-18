@@ -199,6 +199,8 @@ class AppGraph(app: Application) {
     internal val offlineWhisperModels = OfflineWhisperModel.entries.associateWith {
         OfflineWhisperModelManager(app.filesDir, it, httpRoot)
     }
+    val workStorageAnalyzer = com.nanahoshi.audioplayer.data.WorkStorageAnalyzer(app, db, subtitles)
+    val serviceDiagnostics = com.nanahoshi.audioplayer.data.ServiceDiagnostics(app, credentials, asmr, offlineWhisperModels)
     val whisper = WhisperCenter(
         app, db, credentials, downloads, translator, subtitles, offlineWhisperModels, subtitleTaskRequests, subtitleRecovery,
         subtitleBindings = subtitleBindings, http = httpRoot, workContextResolver = workContextResolver, cache = cache,

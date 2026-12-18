@@ -34,7 +34,7 @@ class LocalRemovalDialogAndroidTest {
             }
         }
 
-        compose.onNodeWithText("将删除 1 个 App 内下载副本，并取消 2 首曲目的本地关联", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("将删除 1 个 App 内下载副本，并解除 2 首曲目的本地关联", substring = true).assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()
         compose.runOnIdle {
             assertEquals(emptyList<Boolean>(), confirmed)
@@ -49,7 +49,7 @@ class LocalRemovalDialogAndroidTest {
             shown.value = true
         }
         compose.onNodeWithText("保留字幕").assertDoesNotExist()
-        compose.onNodeWithText("删除副本并取消关联").assertIsDisplayed()
+        compose.onNodeWithText("清理本地下载副本并解除本地关联").assertIsDisplayed()
     }
 
     @Test
@@ -92,7 +92,7 @@ class LocalRemovalDialogAndroidTest {
             }
         }
 
-        compose.onNodeWithText("1 个音频下载副本和 2 个附属文件", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("1 个本地音频下载副本和 2 个附属文件", substring = true).assertIsDisplayed()
         compose.onNodeWithText("包含 1 个作品内字幕文件", substring = true).assertIsDisplayed()
         compose.onNodeWithText("包含 1 个仅当前曲目使用的导入字幕副本", substring = true).assertIsDisplayed()
         compose.onNodeWithText("保留字幕").performClick()

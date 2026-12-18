@@ -27,6 +27,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navigation
 import com.nanahoshi.audioplayer.data.ClipboardImportController
+import com.nanahoshi.audioplayer.data.WorkStorageTargetKind
 import com.nanahoshi.audioplayer.ui.asmr.JapaneseAsmrVerificationScreen
 import com.nanahoshi.audioplayer.ui.asmr.MineScreen
 import com.nanahoshi.audioplayer.ui.asmr.OnlineSearchScreen
@@ -47,6 +48,7 @@ import com.nanahoshi.audioplayer.ui.playlist.PlaylistListScreen
 import com.nanahoshi.audioplayer.ui.settings.AboutScreen
 import com.nanahoshi.audioplayer.ui.settings.AccountSettingsScreen
 import com.nanahoshi.audioplayer.ui.settings.AppearanceScreen
+import com.nanahoshi.audioplayer.ui.settings.DiagnosticsScreen
 import com.nanahoshi.audioplayer.ui.settings.ModelSettingsScreen
 import com.nanahoshi.audioplayer.ui.settings.SettingsScreen
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
@@ -393,6 +395,7 @@ internal fun SharedTransitionScope.AppNavHost(
         listOf(Routes.Downloads, Routes.SubtitleTasks, Routes.Stored, Routes.CacheSettings).forEach { route ->
             val initial = requireNotNull(offlineHubEntry(route))
             composable(route) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
                 OfflineHubScreen(
                     initialTab = initial.tab,
                     initialSubtitles = initial.initialSubtitles,
@@ -400,6 +403,25 @@ internal fun SharedTransitionScope.AppNavHost(
                     onBack = { navController.popBackStack() },
                     onVerifyJaDownload = { token -> navController.navigate(Routes.jaDownloadVerification(token)) },
                     onOpenWork = { sourceId -> navController.navigate(Routes.onlineWork(sourceId)) },
+                    onOpenWorkFolder = { folderId, kind ->
+                        scope.launch {
+                            if (kind != WorkStorageTargetKind.STANDALONE && graph.library.folder(folderId) == null) {
+                                graph.show(R.string.library_work_not_found)
+                                return@launch
+                            }
+                            when (kind) {
+                                WorkStorageTargetKind.WORK -> navController.navigate(Routes.libraryWork(folderId))
+                                WorkStorageTargetKind.BILIBILI_VIDEO -> navController.navigate(Routes.biliVideo(folderId))
+                                WorkStorageTargetKind.ORDINARY_FOLDER, WorkStorageTargetKind.STANDALONE -> {
+                                    graph.requestLibraryFolder(folderId.takeIf { kind == WorkStorageTargetKind.ORDINARY_FOLDER })
+                                    navController.navigateTab(TabGraphs.Library, Routes.Library)
+                                    if (navController.currentDestination?.route != Routes.Library) {
+                                        navController.popBackStack(Routes.Library, inclusive = false)
+                                    }
+                                }
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -441,7 +463,11 @@ internal fun SharedTransitionScope.AppNavHost(
                 onOpenAppearance = { navController.navigate(Routes.Appearance) },
                 onOpenAbout = { navController.navigate(Routes.About) },
                 onOpenAccounts = { navController.navigate(Routes.AccountSettings) { launchSingleTop = true } },
+                onOpenDiagnostics = { navController.navigate(Routes.Diagnostics) { launchSingleTop = true } },
             )
+        }
+        composable(Routes.Diagnostics) {
+            DiagnosticsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.AccountSettings) {
             AccountSettingsScreen(
