@@ -21,8 +21,8 @@ adb emu kill
 
 ## 2. 仪器测试与真机边界
 
-- `-Pandroid.testInstrumentationRunnerArguments.class` 传入逗号分隔多个类时只会执行第一个，须逐类运行；不传该参数则运行全部仪器测试（当前共 53 个测试类）。
-- `espresso-core` 已升级至 `3.6.1`；若在 API 36+ 仍遇到 Compose UI 反射异常（如 `InputManager.getInstance()` 的 `NoSuchMethodException`），属环境兼容性问题，不要误判为代码回归；验证改动优先使用 Room、迁移及纯逻辑类非 UI 仪器测试。
+- `-Pandroid.testInstrumentationRunnerArguments.class` 传入逗号分隔多个类时只会执行第一个，须逐类运行；不传该参数则运行全部仪器测试（当前共 54 个测试类）。
+- `espresso-core` 已升级至 `3.7.0`（`androidx-junit` 升级至 `1.3.0`），已解决 API 36 下 Compose UI `InputManager.getInstance()` 的反射异常，全量仪器测试套件（含 Compose UI 测试）均可在 `audiotest_api36` 正常运行。
 - 单元测试不得调用 Android 的 `org.json`，解析测试使用适合 JVM 的实现。
 - 真机为 Realme RMX5010（沙箱内无法通过 adb 访问）。无论真机或模拟器，安装应用均须用户明确授权；编译通过、模拟器运行结果与真机对通知、存储和系统交互的验证须分别说明，不得互相替代。
 
