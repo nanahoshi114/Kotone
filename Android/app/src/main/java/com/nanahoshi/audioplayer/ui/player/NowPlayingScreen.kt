@@ -1,8 +1,13 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.nanahoshi.audioplayer.AudioPlayerApplication
+import com.nanahoshi.audioplayer.playback.SubtitleExportFormat
+import com.nanahoshi.audioplayer.playback.suggestedSubtitleExportFileName
 import com.nanahoshi.audioplayer.text.asString
 import com.nanahoshi.audioplayer.R
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.lazy.items
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
@@ -64,12 +69,16 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Replay30
+import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
@@ -161,6 +170,7 @@ import com.nanahoshi.audioplayer.data.BedtimeAnchor
 import com.nanahoshi.audioplayer.data.WorkReturnTarget
 import com.nanahoshi.audioplayer.playback.SleepTimerState
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
+import com.nanahoshi.audioplayer.playback.SubtitleExportSnapshot
 import com.nanahoshi.audioplayer.playback.PlaybackPhase
 import com.nanahoshi.audioplayer.playback.PlaybackRecoveryOption
 import com.nanahoshi.audioplayer.playback.PlaybackRecoveryPlan
@@ -223,6 +233,13 @@ import com.nanahoshi.audioplayer.ui.theme.pressSpec
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+
+private data class PendingSubtitleSave(
+    val snapshot: SubtitleExportSnapshot,
+    val format: SubtitleExportFormat,
+    val mode: SubtitleDisplayMode,
+    val includeOffset: Boolean,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -418,6 +435,17 @@ fun NowPlayingScreen(
     var audioTuningSheet by remember { mutableStateOf(false) }
     var bookmarksSheet by remember { mutableStateOf(false) }
     var bookmarkExportText by remember { mutableStateOf<String?>(null) }
+    val canExportSubtitles by viewModel.canExportSubtitles.collectAsStateWithLifecycle()
+    val savingSubtitles by viewModel.savingSubtitles.collectAsStateWithLifecycle()
+    var pendingSave by remember { mutableStateOf<PendingSubtitleSave?>(null) }
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val save = pendingSave
+        pendingSave = null
+        if (uri != null && save != null) {
+            viewModel.exportSubtitlesToUri(uri, save.snapshot, save.format, save.mode, save.includeOffset)
+        }
+    }
+    var subtitleExportSnapshot by remember { mutableStateOf<SubtitleExportSnapshot?>(null) }
     var subtitleSearchOpen by remember { mutableStateOf(false) }
     var subtitleSearchInitialQuery by remember { mutableStateOf("") }
     var confirmDesktopLock by remember { mutableStateOf(false) }
@@ -622,6 +650,7 @@ fun NowPlayingScreen(
                                     pickerRequest != null ||
                                     subtitleSearchOpen ||
                                     bookmarkExportText != null ||
+                                    subtitleExportSnapshot != null ||
                                     subtitlePrepReadiness != null ||
                                     pendingSubtitlePlan != null ||
                                     wrongTargetPrompt != null ||
@@ -1270,6 +1299,14 @@ fun NowPlayingScreen(
                                     },
                                     emptyNotice = loaded?.notice,
                                     emptyErrorNotice = failedReaderNotice,
+                                    onExportSubtitles = if (!canExportSubtitles) null else ({
+                                        val snapshot = viewModel.buildSubtitleExportSnapshot()
+                                        if (snapshot != null) {
+                                            subtitleExportSnapshot = snapshot
+                                        } else {
+                                            viewModel.showMessage(R.string.player_subtitle_export_empty)
+                                        }
+                                    }),
                                 )
                             }
                         }
@@ -1425,13 +1462,12 @@ fun NowPlayingScreen(
                                     IconButton(onClick = viewModel.client::previous, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Default.SkipPrevious, contentDescription = stringResource(R.string.a11y_previous), modifier = Modifier.size(32.dp))
                                     }
-                                    IconButton(
-                                        onClick = { viewModel.seekBack() },
+                                    SeekStepButton(
+                                        forward = false,
+                                        seekStepSeconds = playbackTuning.seekStepSeconds,
                                         enabled = state.canSeekBack,
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
-                                    }
+                                        onClick = { viewModel.seekBack() },
+                                    )
                                     PlayButton(
                                         phase = state.phase,
                                         onClick = {
@@ -1440,13 +1476,12 @@ fun NowPlayingScreen(
                                         },
                                         horizontalPadding = 0.dp,
                                     )
-                                    IconButton(
-                                        onClick = { viewModel.seekForward() },
+                                    SeekStepButton(
+                                        forward = true,
+                                        seekStepSeconds = playbackTuning.seekStepSeconds,
                                         enabled = state.canSeekForward,
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(Icons.Default.Forward10, contentDescription = stringResource(R.string.a11y_seek_forward_10s), modifier = Modifier.size(28.dp))
-                                    }
+                                        onClick = { viewModel.seekForward() },
+                                    )
                                     IconButton(onClick = viewModel.client::next, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.a11y_next), modifier = Modifier.size(32.dp))
                                     }
@@ -1460,13 +1495,12 @@ fun NowPlayingScreen(
                                     IconButton(onClick = viewModel.client::previous, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Default.SkipPrevious, contentDescription = stringResource(R.string.a11y_previous), modifier = Modifier.size(32.dp))
                                     }
-                                    IconButton(
-                                        onClick = { viewModel.seekBack() },
+                                    SeekStepButton(
+                                        forward = false,
+                                        seekStepSeconds = playbackTuning.seekStepSeconds,
                                         enabled = state.canSeekBack,
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
-                                    }
+                                        onClick = { viewModel.seekBack() },
+                                    )
                                     PlayButton(
                                         phase = state.phase,
                                         onClick = {
@@ -1475,13 +1509,12 @@ fun NowPlayingScreen(
                                         },
                                         horizontalPadding = playHPadding,
                                     )
-                                    IconButton(
-                                        onClick = { viewModel.seekForward() },
+                                    SeekStepButton(
+                                        forward = true,
+                                        seekStepSeconds = playbackTuning.seekStepSeconds,
                                         enabled = state.canSeekForward,
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(Icons.Default.Forward10, contentDescription = stringResource(R.string.a11y_seek_forward_10s), modifier = Modifier.size(28.dp))
-                                    }
+                                        onClick = { viewModel.seekForward() },
+                                    )
                                     IconButton(onClick = viewModel.client::next, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.a11y_next), modifier = Modifier.size(32.dp))
                                     }
@@ -1552,6 +1585,7 @@ fun NowPlayingScreen(
             onCancelTimer = viewModel::cancelSleepTimer,
             bedtimeAnchor = bedtimeAnchor?.takeIf { trialSession == null },
             onRestoreBedtimeAnchor = viewModel::restoreBedtimeAnchor,
+            onExtendTimer = viewModel::extendSleepTimer,
         )
     }
     if (audioTuningSheet) {
@@ -1573,6 +1607,7 @@ fun NowPlayingScreen(
             onLoudnessBoostLevelMbChange = viewModel::setLoudnessBoostLevelMb,
             onPauseRewindEnabledChange = viewModel::setPauseRewindEnabled,
             onPauseRewindSecondsChange = viewModel::setPauseRewindSeconds,
+            onSeekStepSecondsChange = viewModel::setSeekStepSeconds,
         )
     }
     if (bookmarksSheet) {
@@ -1602,6 +1637,31 @@ fun NowPlayingScreen(
         BookmarkExportDialog(
             text = text,
             onDismiss = { bookmarkExportText = null },
+        )
+    }
+    subtitleExportSnapshot?.let { snapshot ->
+        SubtitleExportDialog(
+            snapshot = snapshot,
+            initialMode = effectiveDisplayMode,
+            saveEnabled = pendingSave == null && !savingSubtitles,
+            onSave = { format, mode, includeOffset ->
+                if (pendingSave == null && !savingSubtitles) {
+                    pendingSave = PendingSubtitleSave(snapshot, format, mode, includeOffset)
+                    try {
+                        createDocument.launch(suggestedSubtitleExportFileName(snapshot.trackTitle, format))
+                        subtitleExportSnapshot = null
+                    } catch (_: RuntimeException) {
+                        pendingSave = null
+                        viewModel.showMessage(R.string.player_subtitle_export_picker_unavailable)
+                    }
+                }
+            },
+            onShareStarted = viewModel::retainSubtitleShareDir,
+            onShare = { format, mode, includeOffset ->
+                viewModel.prepareSubtitleShareUri(snapshot, format, mode, includeOffset)
+            },
+            onReleaseShareDir = viewModel::releaseSubtitleShareDir,
+            onDismiss = { subtitleExportSnapshot = null },
         )
     }
     if (subtitleSearchOpen) {
@@ -1947,6 +2007,43 @@ fun NowPlayingScreen(
             },
             onDismiss = viewModel::dismissWrongTargetPrompt,
         )
+    }
+}
+
+@Composable
+private fun SeekStepButton(
+    forward: Boolean,
+    seekStepSeconds: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val contentDesc = stringResource(
+        if (forward) R.string.a11y_seek_forward_seconds else R.string.a11y_seek_back_seconds,
+        seekStepSeconds,
+    )
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(48.dp),
+    ) {
+        if (seekStepSeconds == 15) {
+            Icon(
+                painter = painterResource(if (forward) R.drawable.ic_forward_15 else R.drawable.ic_replay_15),
+                contentDescription = contentDesc,
+                modifier = Modifier.size(28.dp),
+            )
+        } else {
+            val icon = when (seekStepSeconds) {
+                5 -> if (forward) Icons.Default.Forward5 else Icons.Default.Replay5
+                30 -> if (forward) Icons.Default.Forward30 else Icons.Default.Replay30
+                else -> if (forward) Icons.Default.Forward10 else Icons.Default.Replay10
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDesc,
+                modifier = Modifier.size(28.dp),
+            )
+        }
     }
 }
 

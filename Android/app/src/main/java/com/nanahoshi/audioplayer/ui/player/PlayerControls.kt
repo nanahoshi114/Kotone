@@ -573,7 +573,8 @@ internal fun PlayerQuickBar(
     val tuningActive = abs(playbackSpeed - 1f) >= 0.02f ||
         channelMode != ChannelMode.NORMAL ||
         playbackTuning.loudnessBoostEnabled ||
-        playbackTuning.pauseRewindEnabled
+        playbackTuning.pauseRewindEnabled ||
+        playbackTuning.seekStepSeconds != 10
     val abActive = abLoop.hasA || abLoop.isActive
     val speedLabel = stringResource(R.string.player_speed_short, formatSpeedShort(playbackSpeed))
     val tuningA11y = stringResource(R.string.a11y_player_audio_tuning)

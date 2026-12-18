@@ -322,6 +322,7 @@ class PlayerClient internal constructor(
     fun setLoudnessBoostEnabled(value: Boolean) = tuningPreferences.setLoudnessBoostEnabled(value)
     fun setLoudnessBoostLevelMb(value: Int) = tuningPreferences.setLoudnessBoostLevelMb(value)
     fun setPauseRewindEnabled(value: Boolean) = tuningPreferences.setPauseRewindEnabled(value)
+    fun setSeekStepSeconds(seconds: Int) = tuningPreferences.setSeekStepSeconds(seconds)
     fun setPauseRewindSeconds(value: Int) = tuningPreferences.setPauseRewindSeconds(value)
 
     val channelMode: StateFlow<ChannelMode> = coordinator.channelMode
@@ -580,6 +581,7 @@ class PlayerClient internal constructor(
     fun startSleepTimer(totalMs: Long) = timer { minutes(totalMs) }
     fun startSleepAtTrackEnd() = timer { track() }
     fun startSleepAtChapterEnd() = timer { chapter() }
+    fun extendSleepTimer(deltaMs: Long = SLEEP_TIMER_EXTEND_MS) = timer { extend(deltaMs) }
     fun cancelSleepTimer() = timer { cancel() }
     fun dismissSleepNotice() { coordinator.sleepSignals.notice.value = null }
 

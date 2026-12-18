@@ -36,7 +36,7 @@ object PlaybackContextBuilder {
         }
         val sorted = when (sort) {
             null -> visible
-            LibrarySort.ADDED -> visible.sortedByDescending { (it.value as? QueuePlayable.Saved)?.track?.addedAt }
+            LibrarySort.RECENT_PLAYED, LibrarySort.RELEASE_DATE, LibrarySort.ADDED -> visible.sortedByDescending { (it.value as? QueuePlayable.Saved)?.track?.addedAt }
             LibrarySort.NAME -> visible.sortedBy { (_, item) ->
                 when (item) {
                     is QueuePlayable.Saved -> item.track.title

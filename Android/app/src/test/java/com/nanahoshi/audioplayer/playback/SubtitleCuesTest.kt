@@ -14,6 +14,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SubtitleCuesTest {
+    @Test fun inlineSlashRemainsPartOfLrcDialogue() {
+        assertEquals("left / right", parseSubtitleDocument("[00:01.23]left / right").single().text)
+    }
+
+    @Test fun lrcGroupsEqualTimesInInputOrderWithDistinctEnds() {
+        val raw = "[00:03]last\n[00:01]one\n[00:02]two\n[00:01]first\n[00:02]second\n[00:02]extra"
+        assertEquals(
+            listOf(
+                SubtitleCue(1000, 2000, "one", "first"),
+                SubtitleCue(2000, 3000, "two", "second\nextra"),
+                SubtitleCue(3000, Long.MAX_VALUE, "last"),
+            ),
+            parseSubtitleDocument(raw),
+        )
+    }
+
     @Test fun bilingualSkipsDuplicatesAndPreservesOpenEndedCues() {
         val cue = SubtitleCue(50, Long.MAX_VALUE, "original", " translated ")
         assertEquals("original\ntranslated", cue.line(SubtitleDisplayMode.BILINGUAL))

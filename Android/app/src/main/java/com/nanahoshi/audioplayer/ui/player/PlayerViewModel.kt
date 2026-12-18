@@ -1,5 +1,13 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import android.net.Uri
+import java.io.File
+import com.nanahoshi.audioplayer.playback.SubtitleExportFormat
+import com.nanahoshi.audioplayer.playback.SubtitleExportSnapshot
+import com.nanahoshi.audioplayer.playback.formatSubtitlesForExport
+import com.nanahoshi.audioplayer.playback.releaseSubtitleShare
+import com.nanahoshi.audioplayer.playback.suggestedSubtitleExportFileName
+import com.nanahoshi.audioplayer.playback.writeSubtitleShareFile
 import com.nanahoshi.audioplayer.playback.TrialSessionState
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
 import com.nanahoshi.audioplayer.playback.SubtitleCue
@@ -16,6 +24,7 @@ import android.app.Application
 import com.nanahoshi.audioplayer.data.ConfirmedSubtitlePlan
 import com.nanahoshi.audioplayer.data.ContentIdentity
 import com.nanahoshi.audioplayer.data.SubtitlePrepReadiness
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -170,6 +179,80 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val subtitleOffsetMs = combine(currentQueueItemId, subtitles) { id, snapshot ->
         snapshot.forItem(id)?.appliedOffsetMs ?: 0L
     }.stateIn(viewModelScope, sharing, 0L)
+
+    val canExportSubtitles: StateFlow<Boolean> = combine(currentQueueItemId, subtitles) { id, snapshot ->
+        !snapshot.forItem(id)?.unshiftedCues.isNullOrEmpty()
+    }.stateIn(viewModelScope, sharing, false)
+
+    fun buildSubtitleExportSnapshot(): SubtitleExportSnapshot? {
+        val current = state.value
+        val loaded = graph.currentSubtitles.state.value.forItem(current.queueItemId) ?: return null
+        return loaded.exportSnapshot(current.title, current.durationMs)
+    }
+
+    private val saving = MutableStateFlow(false)
+    val savingSubtitles: StateFlow<Boolean> = saving
+
+    fun exportSubtitlesToUri(
+        uri: Uri,
+        snapshot: SubtitleExportSnapshot,
+        format: SubtitleExportFormat,
+        displayMode: SubtitleDisplayMode,
+        includeOffset: Boolean,
+    ) {
+        if (!saving.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            withSubtitleExport(snapshot, format, displayMode, includeOffset) { content ->
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    checkNotNull(resolver.openOutputStream(uri)).bufferedWriter(Charsets.UTF_8).use { it.write(content) }
+                }
+                graph.show(R.string.player_subtitle_export_success)
+            }
+        }.invokeOnCompletion { saving.value = false }
+    }
+
+    suspend fun prepareSubtitleShareUri(
+        snapshot: SubtitleExportSnapshot,
+        format: SubtitleExportFormat,
+        displayMode: SubtitleDisplayMode,
+        includeOffset: Boolean,
+    ): Pair<File, Uri>? = withSubtitleExport(snapshot, format, displayMode, includeOffset) { content ->
+        val name = suggestedSubtitleExportFileName(snapshot.trackTitle, format)
+        writeSubtitleShareFile(getApplication(), graph.cache, name, content)
+    }
+
+    fun retainSubtitleShareDir(dir: File) {
+        val cache = graph.cache
+        shareScope.launch {
+            delay(10 * 60_000L)
+            releaseSubtitleShare(cache, dir)
+        }
+    }
+
+    fun releaseSubtitleShareDir(dir: File) = releaseSubtitleShare(graph.cache, dir)
+
+    private suspend fun <T> withSubtitleExport(
+        snapshot: SubtitleExportSnapshot,
+        format: SubtitleExportFormat,
+        displayMode: SubtitleDisplayMode,
+        includeOffset: Boolean,
+        write: suspend (String) -> T,
+    ): T? = try {
+        val content = withContext(Dispatchers.IO) {
+            formatSubtitlesForExport(snapshot, format, displayMode, includeOffset)
+        }
+        if (content.isEmpty()) {
+            graph.show(R.string.player_subtitle_export_empty)
+            null
+        } else write(content)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        graph.show(R.string.player_subtitle_export_failed)
+        null
+    }
+
     fun adjustSubtitleOffset(deltaMs: Long) = graph.currentSubtitles.nudgeOffset(state.value.queueItemId, deltaMs)
     fun resetSubtitleOffset() = graph.currentSubtitles.resetOffset(state.value.queueItemId)
     val readerFontScale = display.readerFontScale
@@ -226,6 +309,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun setLoudnessBoostEnabled(value: Boolean) = client.setLoudnessBoostEnabled(value)
     fun setLoudnessBoostLevelMb(value: Int) = client.setLoudnessBoostLevelMb(value)
     fun setPauseRewindEnabled(value: Boolean) = client.setPauseRewindEnabled(value)
+    fun setSeekStepSeconds(seconds: Int) = client.setSeekStepSeconds(seconds)
     fun setPauseRewindSeconds(value: Int) = client.setPauseRewindSeconds(value)
 
     val channelMode = client.channelMode
@@ -240,6 +324,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun startSleepMinutes(minutes: Int) = client.startSleepTimer(minutes * 60_000L)
     fun startSleepAtTrackEnd() = client.startSleepAtTrackEnd()
     fun startSleepAtChapterEnd() = client.startSleepAtChapterEnd()
+    fun extendSleepTimer() = client.extendSleepTimer()
     fun cancelSleepTimer() = client.cancelSleepTimer()
 
     val currentContentKey: StateFlow<String?> = currentTrackFlow.map { row ->
@@ -824,3 +909,11 @@ internal sealed interface WhisperPrompt {
         val requestedAt: Long = System.currentTimeMillis(),
     ) : WhisperPrompt
 }
+
+internal fun LoadedSubtitles.exportSnapshot(title: String, durationMs: Long): SubtitleExportSnapshot? {
+    if (unshiftedCues.isEmpty()) return null
+    return SubtitleExportSnapshot(title, unshiftedCues.toList(), appliedOffsetMs, durationMs)
+}
+
+// The chooser may outlive the player screen and its ViewModel.
+private val shareScope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO)

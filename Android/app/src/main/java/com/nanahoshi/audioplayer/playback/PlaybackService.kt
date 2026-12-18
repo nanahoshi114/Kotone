@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.CommandButton
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import android.os.Bundle
@@ -57,6 +58,8 @@ import java.net.URI
 import java.net.URISyntaxException
 
 internal const val ACTION_UNLOCK_DESKTOP_SUBTITLE = "com.nanahoshi.audioplayer.UNLOCK_DESKTOP_SUBTITLE"
+internal const val ACTION_EXTEND_SLEEP_TIMER = "com.nanahoshi.audioplayer.EXTEND_SLEEP_TIMER"
+internal const val SLEEP_TIMER_EXTEND_MS = 10 * 60_000L
 internal const val SEEK_STEP_MS = 10_000L
 
 /**
@@ -228,6 +231,8 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         }
+        val tuning = graph.playbackTuning.state
+        val initialSeekMs = tuning.value.seekStepSeconds * 1000L
         val exoPlayer = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
@@ -241,8 +246,8 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
-            .setSeekBackIncrementMs(SEEK_STEP_MS)
-            .setSeekForwardIncrementMs(SEEK_STEP_MS)
+            .setSeekBackIncrementMs(initialSeekMs)
+            .setSeekForwardIncrementMs(initialSeekMs)
             .build()
         val coordinator = graph.player.coordinator
         val checkpoints = coordinator.checkpoints
@@ -329,9 +334,11 @@ class PlaybackService : MediaSessionService() {
             onChapterUnavailable = { graph.show(R.string.player_sleep_chapter_unavailable) },
         )
         coordinator.sleep = sleep
-        val tuning = graph.playbackTuning.state
         scope.launch {
             tuning.collect {
+                val seekMs = it.seekStepSeconds * 1000L
+                if (exoPlayer.seekBackIncrement != seekMs) exoPlayer.setSeekBackIncrementMs(seekMs)
+                if (exoPlayer.seekForwardIncrement != seekMs) exoPlayer.setSeekForwardIncrementMs(seekMs)
                 boost.update(exoPlayer.audioSessionId, it)
                 rewind.onTuningChanged(it)
             }
@@ -556,6 +563,10 @@ class PlaybackService : MediaSessionService() {
         player = exoPlayer
         // Session 必须在 onCreate 返回前建好：onBind 经 onGetSession 取它。
         val unlock = SessionCommand(ACTION_UNLOCK_DESKTOP_SUBTITLE, Bundle.EMPTY)
+        val extendSleep = SessionCommand(ACTION_EXTEND_SLEEP_TIMER, Bundle.EMPTY)
+        val extendButton = CommandButton.Builder(CommandButton.ICON_PLUS)
+            .setSessionCommand(extendSleep)
+            .setDisplayName(getString(R.string.player_sleep_extend_10m)).build()
         val button = CommandButton.Builder(CommandButton.ICON_SUBTITLES)
             .setSessionCommand(unlock)
             .setDisplayName(getString(R.string.player_unlock_desktop_subtitle)).build()
@@ -565,15 +576,20 @@ class PlaybackService : MediaSessionService() {
                     val base = super.onConnect(session, controller)
                     if (!base.isAccepted || !(controller.isTrusted || session.isMediaNotificationController(controller))) return base
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(base.availableSessionCommands.buildUpon().add(unlock).build())
+                        .setAvailableSessionCommands(base.availableSessionCommands.buildUpon().add(unlock).add(extendSleep).build())
                         .setAvailablePlayerCommands(base.availablePlayerCommands).build()
                 }
 
                 override fun onCustomCommand(
                     session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle,
                 ): com.google.common.util.concurrent.ListenableFuture<SessionResult> {
-                    if (command != unlock || !(controller.isTrusted || session.isMediaNotificationController(controller))) {
+                    if ((command != unlock && command != extendSleep) || !(controller.isTrusted || session.isMediaNotificationController(controller))) {
                         return super.onCustomCommand(session, controller, command, args)
+                    }
+                    if (command == extendSleep) {
+                        val extended = coordinator.sleep?.extend(SLEEP_TIMER_EXTEND_MS) == true
+                        val result = if (extended) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+                        return Futures.immediateFuture(SessionResult(result))
                     }
                     graph.subtitleDisplay.unlockDesktop()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -581,9 +597,12 @@ class PlaybackService : MediaSessionService() {
             }).build()
         session = mediaSession
         scope.launch {
-            graph.subtitleDisplay.desktop.map { it.showUnlockHint }.distinctUntilChanged().collect { locked ->
-                mediaSession.setMediaButtonPreferences(if (locked) listOf(button) else emptyList())
-            }
+            combine(
+                graph.subtitleDisplay.desktop.map { it.showUnlockHint }.distinctUntilChanged(),
+                coordinator.sleepSignals.state.map { it is SleepTimerState.Minutes }.distinctUntilChanged(),
+            ) { locked, minutesActive ->
+                listOfNotNull(if (locked) button else null, if (minutesActive) extendButton else null)
+            }.collect { mediaSession.setMediaButtonPreferences(it) }
         }
         subtitles = PlaybackSubtitles(
             this, scope, exoPlayer, graph.currentSubtitles, graph.subtitleDisplay,

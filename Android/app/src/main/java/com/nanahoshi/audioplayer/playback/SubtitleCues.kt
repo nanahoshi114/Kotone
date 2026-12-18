@@ -330,10 +330,11 @@ private fun parseLrc(text: String): List<SubtitleCue> {
             stamped += (minute * 60_000L + second * 1000L + fraction) to spoken
         }
     }
-    val ordered = stamped.sortedBy { it.first }
-    return ordered.mapIndexed { index, (start, spoken) ->
-        val end = ordered.getOrNull(index + 1)?.first ?: Long.MAX_VALUE
-        SubtitleCue(start, end.coerceAtLeast(start + 1), spoken)
+    val ordered = stamped.groupBy({ it.first }, { it.second }).entries.sortedBy { it.key }
+    return ordered.mapIndexed { index, (start, lines) ->
+        val end = ordered.getOrNull(index + 1)?.key ?: Long.MAX_VALUE
+        val translation = if (lines.size > 1) lines.drop(1).joinToString("\n") else null
+        SubtitleCue(start, end.coerceAtLeast(start + 1), lines.first(), translation)
     }
 }
 

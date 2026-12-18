@@ -6,6 +6,65 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SleepTimerCoordinatorTest {
+    @Test fun extendsRemainingWithoutRestarting() = runBlocking {
+        val timer = timer()
+        timer.minutes(90_000)
+        yield()
+        now = 25_000
+        assertFalse(timer.extend(0))
+        assertFalse(timer.extend(-1))
+        assertTrue(timer.extend(SLEEP_TIMER_EXTEND_MS))
+        assertEquals(SleepTimerState.Minutes(690_000), signals.state.value)
+        assertEquals(665_000L, signals.remaining.value)
+        assertTrue(timer.extend(SLEEP_TIMER_EXTEND_MS))
+        assertFalse(timer.extend(Long.MAX_VALUE))
+        assertEquals(1_265_000L, signals.remaining.value)
+        timer.cancel()
+    }
+
+    @Test fun extensionRestoresFadeAndExpiresAtNewDeadline() = runBlocking {
+        var starts = 0
+        val timer = SleepTimerCoordinator(
+            this, out, signals, owner, { now }, { _, _, _ -> null }, onStarted = { starts++ },
+        )
+        timer.minutes(20_000)
+        now = 10_000
+        yield()
+        assertEquals(.335f, out.volume, .0001f)
+        assertTrue(timer.extend(SLEEP_TIMER_EXTEND_MS))
+        assertEquals(.67f, out.volume, 0f)
+        assertEquals(1, starts)
+        timer.playbackChanged() // A stale originalVolume would cancel the countdown here.
+        assertEquals(SleepTimerState.Minutes(620_000), signals.state.value)
+        out.volume = .8f
+        now = 605_000
+        withTimeout(3000) {
+            while (out.volume == .8f) delay(10)
+            assertEquals(.4f, out.volume, .0001f)
+            assertTrue(out.playing)
+            now = 620_000
+            while (out.playing) delay(10)
+        }
+        assertEquals(.8f, out.volume, 0f)
+        assertEquals(SleepTimerState.Off, signals.state.value)
+    }
+
+    @Test fun cannotExtendBoundaryOffOrExpiredBeforeWorkerTick() = runBlocking {
+        val timer = timer()
+        assertFalse(timer.extend(1))
+        timer.track()
+        assertFalse(timer.extend(1))
+        timer.chapter()
+        yield()
+        assertTrue(signals.state.value is SleepTimerState.EndOfChapter)
+        assertFalse(timer.extend(1))
+        timer.minutes(1000)
+        now = 1000
+        assertFalse(timer.extend(1))
+        yield()
+        assertFalse(out.playing)
+    }
+
     private class Output : SleepOutput {
         override var volume = .67f
         override var pauseAtEnd = false

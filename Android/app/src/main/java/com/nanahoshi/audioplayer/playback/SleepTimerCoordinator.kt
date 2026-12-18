@@ -51,6 +51,8 @@ internal class SleepTimerCoordinator(
     private var timerGeneration = 0L
     private var worker: Job? = null
     private var lookupGeneration = 0L
+    private var deadlineElapsedMs: Long = 0L
+    private var activeTotalMs: Long = 0L
     private var originalVolume: Float? = null
     private val state get() = signals.state.value
 
@@ -59,21 +61,34 @@ internal class SleepTimerCoordinator(
         cancel()
         val generation = timerGeneration
         val start = elapsedMs()
+        deadlineElapsedMs = start + totalMs
+        activeTotalMs = totalMs
         signals.state.value = SleepTimerState.Minutes(totalMs)
         signals.notice.value = null
         onStarted()
         worker = scope.launch {
             try {
-                runCountdown(generation, start, totalMs)
+                runCountdown(generation)
             } finally {
                 if (generation == timerGeneration) finish(generation, false)
             }
         }
     }
 
-    private suspend fun runCountdown(generation: Long, start: Long, totalMs: Long) {
+    fun extend(deltaMs: Long): Boolean {
+        if (deltaMs <= 0L || state !is SleepTimerState.Minutes || deadlineElapsedMs <= elapsedMs()) return false
+        if (deltaMs > Long.MAX_VALUE - deadlineElapsedMs) return false
+        restoreFadeVolume()
+        deadlineElapsedMs += deltaMs
+        activeTotalMs += deltaMs
+        signals.state.value = SleepTimerState.Minutes(activeTotalMs)
+        signals.remaining.value = (deadlineElapsedMs - elapsedMs()).coerceAtLeast(1L)
+        return true
+    }
+
+    private suspend fun runCountdown(generation: Long) {
         while (generation == timerGeneration) {
-            val left = totalMs - (elapsedMs() - start)
+            val left = deadlineElapsedMs - elapsedMs()
             if (left <= 0) {
                 finish(generation, true)
                 break
@@ -81,7 +96,7 @@ internal class SleepTimerCoordinator(
             signals.remaining.value = left
             if (left <= 30_000 && output.playing) {
                 val initial = originalVolume ?: output.volume.also { originalVolume = it }
-                output.volume = initial * (left.toFloat() / minOf(30_000L, totalMs))
+                output.volume = initial * (left.toFloat() / minOf(30_000L, activeTotalMs))
             }
             delay(minOf(if (left <= 30_000) 100L else 1000L, left))
         }
@@ -139,7 +154,10 @@ internal class SleepTimerCoordinator(
     }
 
     fun handoffPaused() {
-        if (state !is SleepTimerState.Minutes) return
+        if (state is SleepTimerState.Minutes) restoreFadeVolume()
+    }
+
+    private fun restoreFadeVolume() {
         val restore = originalVolume ?: return
         originalVolume = null
         output.volume = restore
@@ -159,6 +177,8 @@ internal class SleepTimerCoordinator(
         if (generation != timerGeneration) return
         worker?.cancel()
         worker = null
+        deadlineElapsedMs = 0L
+        activeTotalMs = 0L
         lookupGeneration++
         val boundary = state is SleepTimerState.EndOfTrack || state is SleepTimerState.EndOfChapter
         signals.state.value = SleepTimerState.Off
@@ -173,10 +193,8 @@ internal class SleepTimerCoordinator(
             }
         } finally {
             if (generation == timerGeneration) {
-                val restore = originalVolume
-                originalVolume = null
                 timerGeneration++
-                if (restore != null) output.volume = restore
+                restoreFadeVolume()
             }
         }
     }
