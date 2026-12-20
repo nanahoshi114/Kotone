@@ -268,6 +268,10 @@ fun SettingsScreen(
             }
             item(key = "playback") {
                 SettingsGroup {
+                    com.nanahoshi.audioplayer.ui.player.BalanceControls(
+                        playbackTuning.channelBalance, viewModel::setChannelBalance, Modifier.padding(16.dp),
+                    )
+                    HorizontalDivider()
                     SettingsSwitchRow(
                         icon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
                         title = stringResource(R.string.player_loudness_boost),
@@ -813,6 +817,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     internal val subtitleDisplay = graph.subtitleDisplay
     internal val version = installedAppVersion(app)
 
+    fun setChannelBalance(value: Float) = graph.playbackTuning.setChannelBalance(value)
     fun setLoudnessBoostEnabled(enabled: Boolean) = graph.playbackTuning.setLoudnessBoostEnabled(enabled)
     fun setLoudnessBoostLevelMb(levelMb: Int) = graph.playbackTuning.setLoudnessBoostLevelMb(levelMb)
     fun setPauseRewindEnabled(enabled: Boolean) = graph.playbackTuning.setPauseRewindEnabled(enabled)

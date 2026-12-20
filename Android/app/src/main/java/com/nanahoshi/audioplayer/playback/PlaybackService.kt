@@ -226,12 +226,13 @@ class PlaybackService : MediaSessionService() {
                         super.configure(format, size, channels)
                         if (format.sampleMimeType != MimeTypes.AUDIO_RAW ||
                             (enableFloatOutput && format.pcmEncoding == C.ENCODING_PCM_FLOAT)
-                        ) stereo.bypass()
+                        ) stereo.reportSinkBypass()
                     }
                 }
             }
         }
         val tuning = graph.playbackTuning.state
+        graph.player.coordinator.applyBalance(tuning.value)
         val initialSeekMs = tuning.value.seekStepSeconds * 1000L
         val exoPlayer = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(
@@ -251,7 +252,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         val coordinator = graph.player.coordinator
         val checkpoints = coordinator.checkpoints
-        val chapterResolver = com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver(
+        val chapterResolver = ChapterResolver(
             graph.db,
             graph.japaneseAsmr,
             applicationContext,
@@ -336,6 +337,7 @@ class PlaybackService : MediaSessionService() {
         coordinator.sleep = sleep
         scope.launch {
             tuning.collect {
+                graph.player.coordinator.applyBalance(it)
                 val seekMs = it.seekStepSeconds * 1000L
                 if (exoPlayer.seekBackIncrement != seekMs) exoPlayer.setSeekBackIncrementMs(seekMs)
                 if (exoPlayer.seekForwardIncrement != seekMs) exoPlayer.setSeekForwardIncrementMs(seekMs)
@@ -345,6 +347,26 @@ class PlaybackService : MediaSessionService() {
         }
         scope.launch { coordinator.trial.collect { rewind.clear() } }
         exoPlayer.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (!events.containsAny(
+                        Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TIMELINE_CHANGED,
+                    )
+                ) return
+                val item = player.currentMediaItem
+                if (item == null && restoreJob?.isActive == true) return
+                val metadata = player.mediaMetadata
+                graph.playbackSnapshots.update {
+                    it.copy(
+                        media = WidgetMedia(
+                            item?.mediaId, metadata.title?.toString().orEmpty(),
+                            metadata.artist?.toString().orEmpty(), metadata.artworkUri?.toString(), player.isPlaying,
+                        ),
+                        hasActiveMedia = item != null,
+                    )
+                }
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 boost.update(audioSessionId, tuning.value)
             }
@@ -608,15 +630,30 @@ class PlaybackService : MediaSessionService() {
             this, scope, exoPlayer, graph.currentSubtitles, graph.subtitleDisplay,
             onDesktopUnavailable = { graph.show(R.string.player_error_desktop_overlay) },
         )
+        scope.launch {
+            coordinator.sleepSignals.state.collect { timer ->
+                graph.playbackSnapshots.update {
+                    it.copy(sleepTimerActive = timer != SleepTimerState.Off, deadlineEpochMs = sleep.deadlineEpochMs())
+                }
+            }
+        }
         val restoreGeneration = coordinator.ownership.queueGeneration
         restoreJob = scope.launch {
             try {
                 coordinator.coldRestore(exoPlayer, restoreGeneration)
+                if (exoPlayer.mediaItemCount == 0 && coordinator.ownership.canRestore(restoreGeneration)) {
+                    graph.playbackSnapshots.update { it.copy(media = WidgetMedia(), hasActiveMedia = false) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 graph.showRaw(playbackErrorDetail(error, ::resolve) ?: getString(R.string.player_error_restore))
             }
+        }
+        coordinator.widgetControl = { action, generation ->
+            // Wait outside the non-reentrant queue lock; coldRestore also needs it.
+            restoreJob?.join()
+            coordinator.restoreThenPlay(generation, action) { player?.takeIf { it === exoPlayer } }
         }
         scope.launch {
             var unresolved = emptySet<Long>()
@@ -700,6 +737,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        client.coordinator.widgetControl = null
         rewind.clear()
         boost.release()
         client.dismissRecoveryPlan()
@@ -720,6 +758,7 @@ class PlaybackService : MediaSessionService() {
         session = null
         player?.release()
         player = null
+        (application as AudioPlayerApplication).graph.playbackSnapshots.stopped()
         super.onDestroy()
     }
 

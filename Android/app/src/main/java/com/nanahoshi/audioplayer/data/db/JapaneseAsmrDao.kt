@@ -58,6 +58,9 @@ interface JapaneseAsmrDao {
     @Query("SELECT * FROM japaneseasmr_media WHERE trackId = :trackId LIMIT 1")
     suspend fun mediaForTrack(trackId: Long): JapaneseAsmrMediaEntity?
 
+    @Query("SELECT * FROM japaneseasmr_media WHERE trackId IN (:ids) ORDER BY rowid")
+    suspend fun mediaForTracks(ids: List<Long>): List<JapaneseAsmrMediaEntity>
+
     @Query("SELECT tracks.* FROM japaneseasmr_media JOIN tracks ON tracks.id = japaneseasmr_media.trackId WHERE postId = :postId AND mediaKey = :key AND source = 'JAPANESE_ASMR'")
     suspend fun track(postId: String, key: String): TrackEntity?
 

@@ -60,7 +60,7 @@
     <string name="about_no_browser">没有找到可用的浏览器，请安装浏览器后重试。</string>
     <string name="about_open_browser_failed">无法打开浏览器，请稍后重试</string>
     <string name="about_title">关于</string>
-    <string name="about_app_name">音频播放器</string>
+    <string name="about_app_name">@string/app_name</string>
     <string name="about_version">版本 %1$s（构建 %2$s）</string>
     <string name="about_update_section">版本更新</string>
     <string name="about_update_idle">从 GitHub 检查最新正式版本</string>
@@ -221,10 +221,10 @@
 
     <!-- 按作品空间占用（L02a，只读） -->
     <string name="cache_work_storage_title">按作品空间占用</string>
-    <string name="cache_work_storage_note">以下统计应用专属存储（filesDir）中作品、普通目录和独立曲目的已下载音频、整包/切分及字幕附件占用，仅用于只读查看，不受上方「清理缓存」影响。</string>
+    <string name="cache_work_storage_note">以下统计应用专属存储（filesDir）中作品、普通目录和独立曲目的已下载音频、整包/切分及字幕附件占用，合计包含暂不可清理的文件，音频分项仅统计当前可单独确认清理的副本，不受上方「清理缓存」影响。</string>
     <string name="cache_work_storage_total">作品存储合计 %1$s</string>
     <string name="cache_work_storage_breakdown_audio">可重下音频 %1$s</string>
-    <string name="cache_work_storage_breakdown_archive">整包与切分 %1$s</string>
+    <string name="cache_work_storage_breakdown_archive">可移除原包音频与切分 %1$s</string>
     <string name="cache_work_storage_breakdown_extra">字幕与附件 %1$s</string>
     <string name="cache_work_storage_empty">当前应用内尚未保存作品下载或附件文件。</string>
     <string name="cache_work_storage_expand">展开全部（共 %1$d 部）</string>
@@ -264,5 +264,11 @@
     <string name="diagnostics_authorize_and_retest">授权并重测</string>
     <string name="cache_work_storage_failed">作品占用统计失败</string>
     <string name="cache_work_storage_standalone">独立曲目</string>
-    <string name="cache_work_storage_counts">可重下音频 %1$d 首 · 整包与切分 %2$d 首</string>
+    <string name="cache_work_storage_counts">可重下音频 %1$d 首 · 可移除原包音频与切分 %2$d 首</string>
+    <string name="storage_purge_action">清理可重新下载的音频副本</string>
+    <string name="storage_archive_action">高风险：删除原包音频或切分章节</string>
+    <string name="storage_purge_warning">将从所有目录清理 %1$d 首音频副本（%2$s）。保留进度、书签、字幕、附件和外部原件，不清理整包与切分章节。正在使用或已变更的文件将跳过。</string>
+    <string name="storage_archive_warning">将删除所有目录中 %1$d 首原包音频或切分章节（%2$s），破坏 DLsite 原包完整性。恢复时需要重新下载完整原包或重新切分 Japanese ASMR 章节。</string>
+    <string name="storage_purge_result">已清理 %1$d 首，跳过 %2$d 首</string>
+    <string name="storage_purge_failed">清理未完成，请等待相关任务结束后重试</string>
 </resources>

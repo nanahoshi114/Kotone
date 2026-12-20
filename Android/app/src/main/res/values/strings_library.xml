@@ -1,5 +1,7 @@
 <resources>
     <!-- 音频库列表 -->
+    <string name="library_filter_loading">正在筛选…</string>
+    <string name="library_filter_failed">筛选失败</string>
     <string name="library_empty_search_title">没有符合的内容</string>
     <string name="library_empty_search_message">换个关键词，或清除筛选后再试。</string>
     <string name="library_lookup_online_rj">在在线源中查找 %1$s</string>
@@ -165,7 +167,7 @@
     <string name="library_asmr_not_listed">asmr.one 未收录</string>
     <string name="library_added_to_library">已加入音频库</string>
     <string name="library_imported">已导入</string>
-    <string name="library_folder_no_audio">这个文件夹里没有音频</string>
+    <string name="library_folder_no_audio">这个文件夹里没有可新增的音频</string>
     <string name="library_imported_count">已导入 %1$d 首</string>
     <string name="library_already_local_or_downloading">已在本地或正在下载</string>
     <string name="library_no_audio_to_download">没有需要下载的音频</string>
@@ -367,4 +369,13 @@
     <string name="import_later_result">已加入稍后听，新增 %1$d 个下载任务</string>
     <string name="batch_whisper_result">已提交 %1$d 首听写，跳过 %2$d 首（不可用、未授权或已有任务）</string>
     <string name="library_search_subtitles">搜索字幕</string>
+    <string name="library_saf_scan">重新扫描外部目录</string>
+    <string name="library_saf_tree">重新授权或关联目录</string>
+    <string name="library_saf_track">重新选择音频文件</string>
+    <string name="library_saf_repaired">已更新音频关联</string>
+    <string name="library_saf_permission">缺少读取权限，请从菜单重新授权目录或选择文件</string>
+    <string name="library_saf_conflict">文件已关联其他曲目或目录重名，未修改音频库</string>
+    <string name="library_saf_error">无法读取文件或目录，请检查存储设备后重试</string>
+    <string name="library_saf_result">未变 %1$d，新增 %2$d，修复 %3$d，未找到 %4$d。未找到的曲目仍保留在音频库中。</string>
+    <string name="library_saf_fix_title">重新关联：%1$s</string>
 </resources>

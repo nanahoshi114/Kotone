@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">音频播放器</string>
+    <string name="app_name">Kotone</string>
 
     <!-- 通用动作与状态 -->
     <string name="common_back">返回</string>

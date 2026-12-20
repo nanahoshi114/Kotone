@@ -9,6 +9,9 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.ui.library.MatchScope
+import com.nanahoshi.audioplayer.ui.library.libraryMatches
+import kotlinx.coroutines.flow.produceIn
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.db.AppDatabase
@@ -17,6 +20,7 @@ import com.nanahoshi.audioplayer.data.db.DlsiteOriginalEntryEntity
 import com.nanahoshi.audioplayer.data.db.FileKind
 import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
+import com.nanahoshi.audioplayer.data.db.QueueItemEntity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
@@ -72,6 +76,159 @@ import java.util.concurrent.ConcurrentHashMap
 
 @RunWith(AndroidJUnit4::class)
 class SubtitleBindingAndroidTest {
+    @Test fun detachedPlaybackStartingAfterPreviewProtectsOnlyItsSavedCopy() = runBlocking {
+        withFixture {
+            val folder = work()
+            val base = context.filesDir.canonicalFile
+            suspend fun saved(name: String): Long {
+                val file = File(base, "asmr/$name").apply { parentFile?.mkdirs(); writeText("audio") }
+                return db.tracks().insert(TrackEntity(
+                    source = TrackSource.ASMR, title = name, artist = null, durationMs = 1000, coverUri = null,
+                    localUri = file.path, bvid = null, cid = null, page = null, addedAt = 0, folderId = folder,
+                    remoteUrl = "https://example.invalid/$name", fileHash = "asmr:$name",
+                ))
+            }
+            val playing = saved("one.mp3")
+            val other = saved("two.mp3")
+            val occurrence = db.queue().insert(QueueItemEntity(
+                position = 0, source = TrackSource.ASMR.name, workSourceId = "RJ123456", fileKey = "one.mp3",
+                remoteUrl = "https://example.invalid/stream",
+            ))
+            val resolver = ContentIdentityResolver(context, db)
+            val confirmed = db.cleanupCopies(base, resolver)
+            assertEquals(setOf(playing, other), confirmed.map { it.id }.toSet())
+            assertEquals(other, db.cleanupCopies(base, resolver) { setOf(occurrence) }.single().id)
+            var checks = 0
+            val removed = purgeCopies(db, base, subtitles, CleanupAction.PURGE_AUDIO_COPIES, confirmed) {
+                if (++checks == 1) emptySet() else setOf(occurrence)
+            }
+            assertEquals(setOf(other), removed)
+            assertTrue(File(base, "asmr/one.mp3").isFile)
+            assertNotNull(db.tracks().getById(playing)?.localUri)
+        }
+    }
+
+    @Test fun workAndFilterRespectAuthoritativeSubtitleOutcomes() = runBlocking {
+        withFixture {
+            val folder = work()
+            suspend fun withSibling(stem: String): TrackEntity {
+                libraryFile(folder, "$stem.srt", "fallback")
+                return track("$stem.wav", TrackSource.ASMR, folder)
+            }
+            generated(withSibling("corrupt"), "a".repeat(64)).writeText("{")
+            generated(withSibling("empty"), "b".repeat(64)).writeText(encodeGeneratedCues(emptyList()))
+            bindings.bindNone(withSibling("disabled").id)
+            db.trackSubtitles().upsert(TrackSubtitleBindingEntity(
+                trackId = withSibling("revoked").id, kind = TrackSubtitleKind.EXTERNAL_URI,
+                uri = "content://missing/document/sub", updatedAt = 1,
+            ))
+            val automatic = withSibling("auto")
+            val manual = track("manual.wav", TrackSource.ASMR, folder)
+            bindings.bindLibraryFile(manual.id, libraryFile(folder, "different.srt", "bound"))
+            val speech = track("speech.wav", TrackSource.ASMR, folder)
+            generated(speech, "c".repeat(64))
+            val expected = setOf(automatic.id, manual.id, speech.id)
+            assertEquals(expected, bindings.resolveWorkSubtitleTrackIds(folder, TrackSource.ASMR))
+            for (scope in listOf(MatchScope(null, null), MatchScope(folder, TrackSource.ASMR))) {
+                assertEquals(expected, library().libraryMatches(bindings, subtitles.revision, false, true, scope).first()?.subtitles)
+            }
+        }
+    }
+
+    @Test fun publishingCachedBiliCuesSignalsOnlySuccessfulWrites() = runBlocking {
+        withFixture {
+            val before = subtitles.revision.value
+            val bvid = "BV1234567890"
+            assertFalse(subtitles.publishBiliSubtitle(bvid, 7, "", null))
+            assertEquals(before, subtitles.revision.value)
+            val document = """{"body":[{"from":0,"to":1,"content":"hello"}]}"""
+            assertTrue(subtitles.publishBiliSubtitle(bvid, 7, document, null))
+            assertEquals(document, readBiliSubtitle(context.filesDir, bvid, 7))
+            assertEquals(before + 1, subtitles.revision.value)
+        }
+    }
+
+    @Test fun doneSubtitleProjectionIgnoresProgressButTracksAvailability() = runBlocking {
+        withFixture {
+            val dao = db.whisper()
+            suspend fun keys() = dao.observeDoneSubtitleKeys().first()
+            val job = WhisperJobEntity(
+                title = "test", fingerprint = "a", trackId = null, localPath = null, remoteJobId = null,
+                status = DownloadStatus.RUNNING, progress = 0f, error = null, awaitRemoteUrl = null,
+            )
+            val id = dao.insert(job)
+            dao.setProgress(id, 0.5f)
+            assertTrue(keys().isEmpty())
+            dao.finishIfActive(id)
+            val done = keys()
+            assertEquals("a", done.single().fingerprint)
+            dao.setProgressSummary(id, "tick")
+            dao.setProgress(id, 0.9f)
+            assertEquals(done, keys())
+            dao.deleteDoneForId(id)
+            assertTrue(keys().isEmpty())
+            dao.insert(job.copy(id = id, status = DownloadStatus.DONE, fingerprint = "b"))
+            assertNotEquals(done, keys())
+        }
+    }
+
+    @Test fun filterStaysLocalAndTracksBindingsWithinWork() = runBlocking {
+        withFixture {
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val offline = AsmrClient(root = okhttp3.OkHttpClient.Builder().addInterceptor {
+                calls.incrementAndGet()
+                throw java.net.SocketTimeoutException()
+            }.build())
+            val client = BilibiliClient(credentials)
+            val library = LibraryRepository(context, db, client, offline, DlsiteClient(credentials))
+            val source = SubtitleSource(context, db, client, offline)
+            val store = SubtitleBindingStore(context, db, source)
+            val root = work()
+            val child = db.folders().insert(FolderEntity(name = "child", parentId = root, position = 0))
+            val outside = db.folders().insert(FolderEntity(name = "other", position = 1, asmrSourceId = "RJ01234567"))
+            val auto = track("auto.wav", TrackSource.ASMR, child)
+            val manual = track("manual.wav", TrackSource.ASMR, child)
+            val speech = track("speech.wav", TrackSource.ASMR, child)
+            val other = track("other.wav", TrackSource.ASMR, outside)
+            val remote = db.files().insert(LibraryFileEntity(
+                folderId = child, name = "auto.srt", kind = FileKind.TEXT, remoteUrl = "https://example.invalid/auto",
+                asmrWorkId = 123456, fileHash = "asmr:auto", addedAt = 0,
+            ))
+            store.bindLibraryFile(manual.id, remote, null)
+            libraryFile(outside, "other.srt", "other")
+            generated(speech)
+            val all = library.libraryMatches(store, source.revision, false, true, MatchScope(null, null)).first()
+            assertEquals(setOf(auto.id, speech.id, other.id), all?.subtitles)
+            withTimeout(10_000) {
+                val results = library.libraryMatches(
+                    store, source.revision, false, true, MatchScope(root, TrackSource.ASMR),
+                ).produceIn(this)
+                try {
+                    val first = requireNotNull(results.receive())
+                    assertEquals(setOf(auto.id, speech.id), first.subtitles)
+                    assertEquals(setOf(root, child), first.parents)
+                    val hidden = HiddenWorkEntriesRepository(db, ContentIdentityResolver(context, db))
+                    assertTrue(hidden.setHidden(root, WorkEntryKind.FOLDER, child, true))
+                    while (requireNotNull(results.receive()).parents.isNotEmpty()) Unit
+                    assertTrue(hidden.setHidden(root, WorkEntryKind.FOLDER, child, false))
+                    while (requireNotNull(results.receive()).parents != first.parents) Unit
+                    db.trackSubtitles().upsert(TrackSubtitleBindingEntity(
+                        trackId = auto.id, kind = TrackSubtitleKind.NONE, updatedAt = 1,
+                    ))
+                    while (requireNotNull(results.receive()).subtitles != setOf(speech.id)) Unit
+                    store.clearBinding(auto.id)
+                    while (requireNotNull(results.receive()).subtitles != first.subtitles) Unit
+                    val local = libraryFile(child, "manual-en.srt", "bound")
+                    store.bindLibraryFile(manual.id, local, null)
+                    while (!requireNotNull(results.receive()).accepts(manual.id)) Unit
+                } finally {
+                    results.cancel()
+                }
+            }
+            assertEquals(0, calls.get())
+        }
+    }
+
     @Test fun missingGeneratedBindingNeverOffsetsAutomaticCues() = runBlocking {
         withFixture {
             val folder = work()

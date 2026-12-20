@@ -13,8 +13,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal const val APP_RELEASES_URL = "https://github.com/nanahoshi114/AudioPlayer/releases"
-internal const val APP_RELEASES_API = "https://api.github.com/repos/nanahoshi114/AudioPlayer/releases?per_page=100"
+internal const val APP_RELEASES_URL = "https://github.com/nanahoshi114/Kotone/releases"
+internal const val APP_RELEASES_API = "https://api.github.com/repos/nanahoshi114/Kotone/releases?per_page=100"
 internal const val ANDROID_RELEASE_PREFIX = "android-"
 
 internal data class AppRelease(val tag: String, val versionName: String?) {
@@ -100,7 +100,7 @@ internal class AppUpdateClient(http: OkHttpClient = HttpRoots.shared) {
         val request = Request.Builder().url(APP_RELEASES_API)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2026-03-10")
-            .header("User-Agent", "AudioPlayer-Android-UpdateCheck").build()
+            .header("User-Agent", "Kotone-Android-UpdateCheck").build()
         val call = http.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

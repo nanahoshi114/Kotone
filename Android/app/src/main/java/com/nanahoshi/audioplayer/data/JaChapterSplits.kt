@@ -297,6 +297,11 @@ class JaChapterSplitCenter(
     private val maintenance = Mutex()
     private val sources = mutableMapOf<Pair<String, String>, Mutex>()
     private val running = mutableSetOf<CompletableDeferred<Unit>>()
+
+    internal suspend fun <T> withIdleSplits(block: suspend () -> T): T = maintenance.withLock {
+        check(synchronized(running) { running.isEmpty() })
+        block()
+    }
     private val taskMonitor = Any()
     private val tasks = linkedMapOf<String, Task>()
     private val mutableState = MutableStateFlow<SplitTaskState?>(null)

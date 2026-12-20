@@ -3,7 +3,6 @@ package com.nanahoshi.audioplayer.ui.player
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.nanahoshi.audioplayer.AudioPlayerApplication
-import com.nanahoshi.audioplayer.playback.SubtitleExportFormat
 import com.nanahoshi.audioplayer.playback.suggestedSubtitleExportFileName
 import com.nanahoshi.audioplayer.text.asString
 import com.nanahoshi.audioplayer.R
@@ -234,13 +233,6 @@ import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-private data class PendingSubtitleSave(
-    val snapshot: SubtitleExportSnapshot,
-    val format: SubtitleExportFormat,
-    val mode: SubtitleDisplayMode,
-    val includeOffset: Boolean,
-)
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NowPlayingScreen(
@@ -437,11 +429,13 @@ fun NowPlayingScreen(
     var bookmarkExportText by remember { mutableStateOf<String?>(null) }
     val canExportSubtitles by viewModel.canExportSubtitles.collectAsStateWithLifecycle()
     val savingSubtitles by viewModel.savingSubtitles.collectAsStateWithLifecycle()
-    var pendingSave by remember { mutableStateOf<PendingSubtitleSave?>(null) }
+    val context = LocalContext.current
+    val pendingSave = viewModel.pendingSubtitleSave
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val save = pendingSave
-        pendingSave = null
-        if (uri != null && save != null) {
+        val save = pendingSave.consume()
+        if (uri != null && save == null) {
+            android.widget.Toast.makeText(context, R.string.player_subtitle_export_retry, android.widget.Toast.LENGTH_SHORT).show()
+        } else if (uri != null && save != null) {
             viewModel.exportSubtitlesToUri(uri, save.snapshot, save.format, save.mode, save.includeOffset)
         }
     }
@@ -461,7 +455,6 @@ fun NowPlayingScreen(
         }
     }
     var fullTitle by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     val appGraph = remember(context) { (context.applicationContext as AudioPlayerApplication).graph }
     val localNetwork = rememberLocalNetworkAccess { viewModel.reportLocalNetworkDenied() }
     val notificationPermission = rememberNotificationPermissionRequester()
@@ -1597,6 +1590,7 @@ fun NowPlayingScreen(
             channelMode = channelMode,
             channelStatus = channelStatus,
             onChannelModeChange = viewModel::setChannelMode,
+            onBalanceChange = viewModel::setChannelBalance,
             onDismiss = { audioTuningSheet = false },
             abLoop = abLoopState,
             onSetAbLoopA = viewModel::setAbLoopA,
@@ -1643,15 +1637,15 @@ fun NowPlayingScreen(
         SubtitleExportDialog(
             snapshot = snapshot,
             initialMode = effectiveDisplayMode,
-            saveEnabled = pendingSave == null && !savingSubtitles,
+            saveEnabled = pendingSave.value == null && !savingSubtitles,
             onSave = { format, mode, includeOffset ->
-                if (pendingSave == null && !savingSubtitles) {
-                    pendingSave = PendingSubtitleSave(snapshot, format, mode, includeOffset)
+                if (pendingSave.value == null && !savingSubtitles) {
+                    pendingSave.value = PendingSubtitleSave(snapshot, format, mode, includeOffset)
                     try {
                         createDocument.launch(suggestedSubtitleExportFileName(snapshot.trackTitle, format))
                         subtitleExportSnapshot = null
                     } catch (_: RuntimeException) {
-                        pendingSave = null
+                        pendingSave.consume()
                         viewModel.showMessage(R.string.player_subtitle_export_picker_unavailable)
                     }
                 }

@@ -36,6 +36,7 @@ internal fun ImmersiveWorkScaffold(
     pageState: ScrollState = rememberScrollState(),
     bottomPadding: PaddingValues = PaddingValues(bottom = 24.dp),
     loading: Boolean = false,
+    loadingMessage: String? = null,
     selectionBar: (@Composable () -> Unit)? = null,
     topBar: @Composable (containerAlpha: Float) -> Unit,
     header: @Composable ColumnScope.(topBarInset: Dp, heroMeasureModifier: Modifier) -> Unit,
@@ -57,6 +58,7 @@ internal fun ImmersiveWorkScaffold(
             modifier = Modifier.fillMaxSize(),
             bottomPadding = bottomPadding,
             loading = loading,
+            loadingMessage = loadingMessage,
             pageState = pageState,
             pinnedTopInset = topBarInset,
             header = {

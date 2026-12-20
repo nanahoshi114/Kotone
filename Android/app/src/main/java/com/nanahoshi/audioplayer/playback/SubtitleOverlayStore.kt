@@ -1,5 +1,7 @@
 package com.nanahoshi.audioplayer.playback
 
+import com.nanahoshi.audioplayer.data.db.JapaneseAsmrMediaEntity
+import com.nanahoshi.audioplayer.data.db.TrackIdentityHints
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
@@ -25,23 +27,28 @@ internal suspend fun SubtitleSource.subtitleQueueRow(track: TrackEntity): Queued
     val hint = if (track.source in setOf(TrackSource.ASMR, TrackSource.DLSITE, TrackSource.JAPANESE_ASMR)) {
         db.queue().identityHints(listOf(track.id)).singleOrNull()
     } else null
-    return storedQueueRow(track.id, track.localUri, track.remoteUrl).copy(
-        source = track.source,
-        title = track.title,
-        artist = track.artist,
-        durationMs = track.durationMs,
-        coverUri = track.coverUri,
-        bvid = track.bvid,
-        cid = track.cid,
-        page = track.page,
-        workno = ja?.postId,
-        fileKey = ja?.mediaKey ?: hint?.fileKey ?: track.fileHash,
-        workSourceId = hint?.workSourceId,
-        youtubeVideoId = track.youtubeVideoId,
-        mediaKind = ja?.kind,
-        mediaPathHash = ja?.pathHash,
-    )
+    return subtitleQueueRow(track, ja, hint)
 }
+
+// A missing or ambiguous preloaded hint must not trigger another recursive lookup.
+internal fun subtitleQueueRow(
+    track: TrackEntity, ja: JapaneseAsmrMediaEntity?, hint: TrackIdentityHints?,
+): QueuedTrack = storedQueueRow(track.id, track.localUri, track.remoteUrl).copy(
+    source = track.source,
+    title = track.title,
+    artist = track.artist,
+    durationMs = track.durationMs,
+    coverUri = track.coverUri,
+    bvid = track.bvid,
+    cid = track.cid,
+    page = track.page,
+    workno = ja?.postId,
+    fileKey = ja?.mediaKey ?: hint?.fileKey ?: track.fileHash,
+    workSourceId = hint?.workSourceId,
+    youtubeVideoId = track.youtubeVideoId,
+    mediaKind = ja?.kind,
+    mediaPathHash = ja?.pathHash,
+)
 
 internal suspend fun SubtitleSource.storedRemovalRow(trackId: Long?, localPath: String?, remoteUrl: String?): QueuedTrack {
     val track = trackId?.takeIf { it > 0L }?.let { db.tracks().getById(it) }
@@ -84,29 +91,41 @@ internal suspend fun SubtitleSource.subtitleIdentity(row: QueuedTrack): String? 
 internal suspend fun SubtitleSource.storedAudioPath(row: QueuedTrack): String? {
     val track = row.trackId?.let { db.tracks().getById(it) }
     val identity = jaSubtitleIdentity(row)
-    if (identity.isJaSplitIdentity()) return db.jaSplitFile(context.filesDir, identity)?.path
+    return storedAudioPath(row, track?.localUri, identity, null)
+}
+
+internal suspend fun SubtitleSource.storedAudioPath(
+    row: QueuedTrack, localUri: String?, identity: String?, batch: SubtitlePaths?,
+): String? {
+    if (identity.isJaSplitIdentity()) {
+        return if (batch == null) db.jaSplitFile(context.filesDir, identity)?.path
+        else batch.splitPath(context.filesDir, requireNotNull(identity))
+    }
     val bili = bilibiliRowTrack(row)
     if (bili != null) {
         readyBiliAudio(context.filesDir, bili.bvid, bili.cid)?.let { return it.absolutePath }
     }
-    listOf(track?.localUri, row.localUri, row.remoteUrl).firstOrNull { isFile(it) }?.let { return it }
+    listOf(localUri, row.localUri, row.remoteUrl).firstOrNull { isFile(it) }?.let { return it }
     val ja = identity
     if (ja != null) {
         val uri = android.net.Uri.parse(ja)
         if (ja.startsWith(JA_FILE_PREFIX)) {
             val rj = uri.getQueryParameter("rj") ?: return null
             val path = uri.getQueryParameter("path") ?: return null
-            return db.jaDownloads().entry(rj, path)?.localPath?.takeIf(::isFile)
+            val local = if (batch == null) db.jaDownloads().entry(rj, path)?.localPath else batch.files[rj to path]
+            return local?.takeIf(::isFile)
         }
         val post = uri.getQueryParameter("post") ?: return null
         val key = uri.getQueryParameter("media") ?: return null
-        return db.downloads().finishedForWork(TrackSource.JAPANESE_ASMR.name, post)
+        val downloads = if (batch == null) db.downloads().finishedForWork(TrackSource.JAPANESE_ASMR.name, post)
+        else batch.posts[post].orEmpty()
+        return downloads
             .firstOrNull { it.fileKey == key && isFile(it.localPath) }?.localPath
     }
     if (row.source == TrackSource.JAPANESE_ASMR) return null
     val url = row.downloadLookupUrl()
     if (!url.isNullOrBlank()) {
-        val done = db.downloads().latestForUrl(url)
+        val done = if (batch == null) db.downloads().latestForUrl(url) else batch.downloads[url]
         if (done?.status == DownloadStatus.DONE && isFile(done.localPath)) return done.localPath
     }
     return null

@@ -360,6 +360,7 @@ class JaChapterResolverTest {
             override suspend fun usesLocalGrant(uri: String) = false
             override suspend fun hasOtherRemoteUrl(url: String, trackId: Long?) = false
             override suspend fun idsForRemoteUrl(url: String): List<Long> = emptyList()
+            override suspend fun storageReferences() = tracksMap.values.filter { it.localUri != null || it.coverUri != null }
             override suspend fun withAbsoluteLocalPaths(): List<TrackEntity> = emptyList()
             override suspend fun onlineWithLocal(): List<TrackEntity> = emptyList()
             override suspend fun biliWithLocal(): List<TrackEntity> = emptyList()

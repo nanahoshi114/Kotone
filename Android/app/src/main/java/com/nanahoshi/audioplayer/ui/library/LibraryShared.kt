@@ -48,6 +48,7 @@ internal fun LazyListScope.libraryEntries(
     onTrackDownload: (TrackEntity) -> Unit,
     onTrackDeleteDownloaded: (TrackEntity) -> Unit,
     onTrackDelete: ((TrackEntity) -> Unit)?,
+    onRepairTrack: ((TrackEntity) -> Unit)? = null,
     onTrackBindSubtitle: (TrackEntity) -> Unit,
     onFileClick: (LibraryFileEntity) -> Unit,
     onFileLongClick: (LibraryFileEntity) -> Unit,
@@ -91,6 +92,8 @@ internal fun LazyListScope.libraryEntries(
                     onDownload = if (downloadable && !isJaSplit) ({ onTrackDownload(track) }) else null,
                     onDeleteDownloaded = if (downloadable) ({ onTrackDeleteDownloaded(track) }) else null,
                     onDelete = onTrackDelete?.takeIf { canRemoveEntry(track.folderId) }?.let { delete -> { delete(track) } },
+                    onRepair = if (track.source == TrackSource.LOCAL && onRepairTrack != null)
+                        ({ onRepairTrack(track) }) else null,
                     onBindSubtitle = { onTrackBindSubtitle(track) },
                     onSplitChapters = if (onTrackSplitChapters != null && track.id in splittableTrackIds) {
                         { onTrackSplitChapters(track) }

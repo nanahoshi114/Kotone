@@ -94,4 +94,46 @@ class StereoChannelAudioProcessorTest {
         bypassed.queueInput(AudioProcessor.EMPTY_BUFFER)
         assertEquals(0, bypassed.output.remaining())
     }
+
+    @Test fun pendingFormatDoesNotChangeActiveFramesUntilFlush() {
+        val p = processor()
+        p.mode = ChannelMode.SWAP_LR
+        p.feed(1)
+        p.configure(AudioFormat(48000, 1, C.ENCODING_PCM_16BIT))
+        assertEquals(ChannelStatus.ACTIVE, p.status.value)
+        assertEquals(listOf(3, 4, 1, 2), p.feed(2, 3, 4, 5))
+        p.flush(StreamMetadata.DEFAULT)
+        assertEquals(ChannelStatus.BYPASSED, p.status.value)
+        p.configure(AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+        assertEquals(ChannelStatus.BYPASSED, p.status.value)
+        p.flush(StreamMetadata.DEFAULT)
+        assertEquals(listOf(8, 9, 6, 7), p.feed(6, 7, 8, 9))
+    }
+
+    @Test fun attenuatesAfterRoutingAcrossOddSlices() {
+        val p = processor()
+        assertEquals(listOf(0, 128, 255, 127), p.feed(0, 128, 255, 127))
+        for ((b, expected) in listOf(
+            -1f to listOf(100, 0, 0, 0),
+            -0.5f to listOf(100, 0, 216, 255),
+            0f to listOf(100, 0, 176, 255),
+            0.5f to listOf(50, 0, 176, 255),
+            1f to listOf(0, 0, 176, 255),
+        )) {
+            p.balance = b
+            assertTrue(p.feed(100).isEmpty())
+            assertEquals(expected, p.feed(0, 176, 255))
+        }
+        p.balance = 0.5f
+        p.mode = ChannelMode.SWAP_LR
+        assertEquals(listOf(216, 255, 100, 0), p.feed(100, 0, 176, 255))
+        p.mode = ChannelMode.MONO_MIX
+        assertEquals(listOf(5, 0, 10, 0), p.feed(100, 0, 176, 255))
+    }
+
+    @Test fun balanceBoundsAndCenterDeadZone() {
+        for ((raw, expected) in listOf(-2f to -1f, 2f to 1f, 0.019f to 0f, -0.02f to -0.02f, Float.NaN to 0f)) {
+            assertEquals(expected, PlaybackTuning(channelBalance = raw).bounded().channelBalance, 0f)
+        }
+    }
 }

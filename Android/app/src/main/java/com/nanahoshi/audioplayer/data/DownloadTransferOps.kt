@@ -519,7 +519,7 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
                     val targetReady = center.targetResolver.libraryTarget(job) != null && readyBiliAudio(filesDir, bvid, cid) != null
                     val cached = readBiliSubtitle(filesDir, bvid, cid) != null
                     val written = if (result is BiliSubtitle.Ready && targetReady && !cached) {
-                        writeBiliSubtitle(filesDir, bvid, cid, result.document, result.language)
+                        center.subtitles.publishBiliSubtitle(bvid, cid, result.document, result.language)
                     } else null
                     outcome = when {
                         !targetReady -> ProgressResult.CANCELLED

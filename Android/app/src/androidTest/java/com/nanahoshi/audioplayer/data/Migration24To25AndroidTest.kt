@@ -24,7 +24,7 @@ class Migration24To25AndroidTest {
         try {
             val seed = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
             try {
-                assertEquals(27, seed.openHelper.writableDatabase.version)
+                assertEquals(28, seed.openHelper.writableDatabase.version)
             } finally {
                 seed.close()
             }
@@ -37,10 +37,10 @@ class Migration24To25AndroidTest {
                 )
             }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_24_25, AppDatabase.MIGRATION_25_26, AppDatabase.MIGRATION_26_27).build()
+                .addMigrations(AppDatabase.MIGRATION_24_25, AppDatabase.MIGRATION_25_26, AppDatabase.MIGRATION_26_27, AppDatabase.MIGRATION_27_28).build()
             try {
                 val sql = migrated.openHelper.writableDatabase
-                assertEquals(27, sql.version)
+                assertEquals(28, sql.version)
 
                 val post = checkNotNull(migrated.japaneseAsmr().post("135575"))
                 assertEquals("RJ01258546", post.rj)
@@ -93,7 +93,7 @@ class Migration24To25AndroidTest {
                 val fresh = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
                 try {
                     val freshSql = fresh.openHelper.writableDatabase
-                    assertEquals(27, freshSql.version)
+                    assertEquals(28, freshSql.version)
                     for (table in listOf("japaneseasmr_posts", "japaneseasmr_chapter_splits")) {
                         assertEquals(table, pragma(freshSql, "table_info", table), pragma(sql, "table_info", table))
                         assertEquals(table, pragma(freshSql, "index_list", table), pragma(sql, "index_list", table))

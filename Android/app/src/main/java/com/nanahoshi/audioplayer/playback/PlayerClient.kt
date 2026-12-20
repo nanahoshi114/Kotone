@@ -18,12 +18,14 @@ import com.nanahoshi.audioplayer.data.storedIdentity
 import com.nanahoshi.audioplayer.data.playable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
+import com.nanahoshi.audioplayer.data.hasUnresolvedAsmrIdentity
 import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.LocalAudio
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.ListeningProgressRepository
 import com.nanahoshi.audioplayer.data.PrivacyPreferences
 import com.nanahoshi.audioplayer.data.isJaSplitIdentity
+import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.db.PlaybackStateEntity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
@@ -128,7 +130,18 @@ class PlayerClient internal constructor(
             android.util.Log.w("PlayerClient", "controller operation failed: ${error.javaClass.simpleName}")
         },
     )
-    private val ready = CompletableDeferred<Player>()
+    private val ready by controllerConnection {
+        CompletableDeferred<Player>().also { result ->
+            if (controller != null) result.complete(controller)
+            else scope.launch {
+                try {
+                    connect(appContext, result)
+                } catch (error: Exception) {
+                    result.completeExceptionally(error)
+                }
+            }
+        }
+    }
     internal val coordinator = QueueMutationCoordinator(appContext, library, progress, privacy, scope)
     val trialSession: StateFlow<TrialSessionState?> = coordinator.trial
     val queueUndoEvent: StateFlow<QueueUndoEvent?> = coordinator.undoEvent
@@ -286,6 +299,13 @@ class PlayerClient internal constructor(
         return recovered
     }
 
+    internal fun protectedQueueIds() =
+        setOfNotNull(state.value.queueItemId, coordinator.ownership.suspended?.queueItemId, coordinator.checkpoints.activeId)
+
+    internal suspend fun refreshBindings(ids: Set<Long>) {
+        if (ids.isNotEmpty()) coordinator.refreshBindings(ready.await(), ids)
+    }
+
     internal suspend fun refreshJaArticle(article: JaArticle, rootId: Long, cleanup: Boolean): LibraryRepository.JaRefreshResult {
         val probe = library.probeJaRefresh(article.post.postId, cleanup)
         return coordinator.locked {
@@ -319,6 +339,7 @@ class PlayerClient internal constructor(
     val channelStatus = coordinator.stereo.status
     internal val tuningPreferences by lazy { PlaybackTuningPreferences(appContext) }
     val playbackTuning get() = tuningPreferences.state
+    fun setChannelBalance(value: Float) = tuningPreferences.setChannelBalance(value)
     fun setLoudnessBoostEnabled(value: Boolean) = tuningPreferences.setLoudnessBoostEnabled(value)
     fun setLoudnessBoostLevelMb(value: Int) = tuningPreferences.setLoudnessBoostLevelMb(value)
     fun setPauseRewindEnabled(value: Boolean) = tuningPreferences.setPauseRewindEnabled(value)
@@ -329,11 +350,18 @@ class PlayerClient internal constructor(
     val repeatMode: StateFlow<Int> = coordinator.repeat
     val playbackSpeed: StateFlow<Float> = coordinator.speed
 
-    init {
-        if (controller != null) ready.complete(controller) else connect(context)
+    internal suspend fun widgetAction(action: WidgetAction, expectedId: String?): Boolean {
+        val generation = coordinator.ownership.queueGeneration
+        if (coordinator.widgetControl == null) {
+            if (!library.db.restorableWidgetMedia(appContext, expectedId).hasQueue) return false
+            if (coordinator.widgetControl == null) ready.await()
+        }
+        val control = coordinator.widgetControl ?: return false
+        control(action, generation)
+        return true
     }
 
-    private fun connect(context: Context) {
+    private fun connect(context: Context, ready: CompletableDeferred<Player>) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener(
@@ -758,3 +786,27 @@ class PlayerClient internal constructor(
         )
     }
 }
+
+
+internal fun <T> controllerConnection(build: () -> T): Lazy<T> =
+    lazy(LazyThreadSafetyMode.SYNCHRONIZED, build)
+
+internal suspend fun AppDatabase.restorableWidgetMedia(context: Context, expectedId: String?): WidgetMedia =
+    withContext(Dispatchers.IO) {
+        val rows = queue().snapshot()
+        val selected = restoredQueueSelection(rows, queue().playbackState())
+        coldWidgetMedia(expectedId, rows.getOrNull(selected.index)) { playbackTarget(context).local != null }
+    }
+
+internal suspend fun coldWidgetMedia(
+    expectedId: String?, row: QueuedTrack?, resolvedLocal: suspend QueuedTrack.() -> Boolean,
+): WidgetMedia {
+    if (row == null || expectedId != null && expectedId != row.queueItemId.toString() ||
+        row.hasUnresolvedAsmrIdentity() || !row.widgetPlayable(resolvedLocal)
+    ) return WidgetMedia()
+    return WidgetMedia(row.queueItemId.toString(), row.title, row.artist.orEmpty(), row.coverUri)
+}
+
+internal suspend fun QueuedTrack.widgetPlayable(
+    resolvedLocal: suspend QueuedTrack.() -> Boolean,
+) = source != TrackSource.LOCAL || resolvedLocal()

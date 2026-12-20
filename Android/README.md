@@ -1,22 +1,30 @@
-# 音频播放器（Android）
+# Kotone（Android）
 
-应用名「音频播放器」，包名 `com.nanahoshi.audioplayer`，面向 Android 的多来源音频播放器；支持本机文件、asmr.one、DLsite 已购内容、Japanese ASMR、B 站及 YouTube 独立音轨，内置离/在线日文听写、中文翻译与离线缓存。
+<img src="docs/launcher.png" alt="Kotone 图标：雾白浅蓝紫背景上交叠的靛蓝与丁香紫双层声波，右上点缀青蓝圆点" width="96" />
+
+Kotone 是一款面向 ASMR 和长音频的 Android 播放器，包名为 `com.nanahoshi.audioplayer`。支持本机文件、asmr.one、DLsite 已购内容、Japanese ASMR、B 站及 YouTube 独立音轨，内置离/在线日文听写、中文翻译与离线缓存。
+
+桌面小组件可查看封面、播放或暂停、切换曲目；空队列、快照失效或本地音频不可读时点击进入应用。系统快捷设置提供「桌面字幕」和「定时关闭」磁贴。仅查看这些入口不会连接播放服务，见 [P02 使用说明](docs/ui-and-library.md#p02)。
+
+本地导入支持 M4B。可定位读取的本地音频支持内嵌章节跳转和章末定时；没有更高优先级字幕时可显示内嵌同步歌词。播放页调音和设置均可调整左右平衡，只衰减对侧声道。
 
 播放上下文按可见曲目重建，保留重复项；单曲插播与试听不替换正式队列。音频库可按独立的进度设置提供最近未听完作品。生成字幕前只读检查音频、模型与授权，确认后才执行所需的入库、下载和听写。下载和永久入库分别授权；上传前若听写服务地址或模型变化，需重新确认。
 
 支持通过系统分享纯文本（`ACTION_SEND`）或音频库内粘贴链接 / RJ 号进入三态导入预览。音频库与作品页共享「可离线播放 / 有字幕」筛选并遵守 `LocalAudio.hasStoredCopy` 跳过播报；B 站分 P 播放遵循离线筛选，稍后听与下载只处理所选分 P。「下载与离线中心」聚合进行中任务、已下载文件与存储缓存（严守 `filesDir` 与 `cacheDir` 清理隔离），作品内支持非递归批量听写预检与模型三路径设置引导。在线搜索支持综合、作品、B 站与 YouTube 4 页签，搜索历史默认关闭，仅收录显式提交且通过隐私检查的关键词；详见 [UI 与音频库文档](docs/ui-and-library.md#phase-2c)。
 
-预编译 APK 见 [GitHub Releases](https://github.com/nanahoshi114/AudioPlayer/releases)（Android 发布标签以 `android-` 开头）。
+音频库与作品页的「仅看有字幕」根据已入库记录和可读取的字幕副本筛选，不等待 asmr.one 补全作品资料。作品徽标和筛选共用字幕判定，隐藏和已被原包替代的音轨不会单独保留筛选目录。作品内切换目录复用当前来源的筛选结果；筛选失败时可重试。搜索栏下方的胶囊显示已启用的条件，点击可逐项移除。
+
+预编译 APK 见 [GitHub Releases](https://github.com/nanahoshi114/Kotone/releases)（Android 发布标签以 `android-` 开头）。
 
 ## 前置环境与技术栈
 
 | 项目 | 要求 / 版本 |
 | --- | --- |
-| 应用版本 | `versionName = "1.6"` / `versionCode = 7`（Release APK 由 Android Studio 签名输出至 `app/release/app-release.apk`） |
+| 应用版本 | `versionName = "1.7"` / `versionCode = 8`（Release APK 由 Android Studio 签名输出至 `app/release/app-release.apk`） |
 | Android SDK | `compileSdk 37` / `targetSdk 37` / `minSdk 24`（Android 7.0+） |
 | 目标 ABI | 仅 `arm64-v8a`（`app/build.gradle.kts` 配置 `ndk.abiFilters += "arm64-v8a"`，内含 `sherpa-onnx` 与 `onnxruntime`） |
 | 构建工具 | Gradle `9.6.0`、AGP `9.4.1`、Kotlin `2.2.10`、Gradle Daemon JDK `25`（编译目标 Java 11） |
-| 核心依赖 | Jetpack Compose（BOM `2026.02.01`）、Room `2.8.5`（Schema v27）、Media3 `1.10.1`、OkHttp `4.12.0`、Coil `2.7.0` |
+| 核心依赖 | Jetpack Compose（BOM `2026.02.01`）、Room `2.8.5`（Schema v28）、Media3 `1.10.1`、OkHttp `4.12.0`、Coil `2.7.0` |
 | 依赖镜像 | `settings.gradle.kts` 默认优先使用阿里云 Maven 镜像 |
 
 ## Quick Start
@@ -78,11 +86,15 @@ cd Android
 - **白名单数据导出与导入迁移（C09）**：「设置 → 数据与迁移」支持通过系统 SAF 导出 / 导入 `audioplayer-backup`（Schema v1，上限 16 MB）JSON 迁移包，仅包含自建播放列表、收听进度、书签、字幕偏移、作品偏好、喜欢/稍后听与隐藏条目，严禁导出账号凭证、Cookie、API Key、剪贴板、本地音频或临时媒体地址；最近播放与搜索历史默认不导出、导入预览中亦默认不勾选，合并按时间戳防旧覆盖新并汇报未入库跳过曲目数；详见[数据说明](docs/data-and-downloads.md#phase-3c)。
 - **未入库曲目临时音频听写（C10）**：在线未入库曲目（YouTube / B 站 / asmr.one / 支持分曲的 DLsite）在 `SubtitlePrepSheet` 默认提供「仅临时缓存生成（不入库）」与「加入音频库并下载后生成」二选一；临时音频仅存于 `cacheDir/temp_media/`（24 小时自动过期、单池上限 150 MB 且服从缓存上限、执行中字幕任务受保护），「清理缓存」页面同步展示临时听写缓存分项占用且绝不触碰 `filesDir`；详见[听写接口说明](docs/whisper-api.md#字幕后台任务)。
 
+## 外部目录与离线副本
+
+Room v28 为 L03 增加目录授权字段。保留目录结构导入并获得持久读取权限后，可从普通目录菜单增量扫描、重新授权或更换目录；缺失曲目保留原记录，可单独重新关联。普通删除 B 站下载会同时删除音轨和 `{cid}.json`。「清理缓存」只清理 `cacheDir`。离线中心另设「清理可重新下载的音频副本」（L02b，`PURGE_AUDIO_COPIES`），保留全部字幕和附件，原包音频与切分章节须另行确认。详见[存储边界](docs/data-and-downloads.md)和[音频库](docs/ui-and-library.md)。
+
 ## 播放、音频库与诊断
 
 - 快进、快退可选 5、10、15、30 秒，默认 10 秒。分钟倒计时生效期间，每次点击通知中的「延长 10 分钟」都会延长剩余时间。
-- [字幕导出](docs/whisper-api.md#字幕导出)支持 SRT 和 LRC，可选语言、是否应用调轴，并可保存到系统文档或分享文件。
-- [音频库](docs/ui-and-library.md#作品筛选与进度)支持按作品完成状态、声优、社团和标签筛选。离线中心可查看[作品与独立曲目的空间占用](docs/data-and-downloads.md#按作品查看空间占用)。
+- [字幕导出](docs/whisper-api.md#字幕导出)支持 SRT 和 LRC，可选语言、是否应用调轴，并可保存到系统文档或分享文件。选择保存位置时旋转屏幕会保留导出内容。
+- [音频库](docs/ui-and-library.md#作品筛选与进度)支持按作品完成状态、声优、社团和标签筛选。离线中心可查看[作品与独立曲目的空间占用](docs/data-and-downloads.md#按作品查看空间占用)，总量包含未关联曲目的已完成下载，音频分项仅列当前可清理的副本。
 - 设置中的[来源与服务诊断](docs/whisper-api.md#服务诊断)逐项显示来源、账号、听写和翻译的检查结果，支持单项重试。
 
 ## 核心使用示例
@@ -113,7 +125,7 @@ cd Android
 - **根级入口**（`AppGraph.kt`、`AppNavHost.kt`、`AppRoutes.kt`、`MainShell.kt`）：`Application.onCreate` 手动依赖装配、四底栏（音频库/列表〔收藏与列表〕/在线搜索/我的，设置作为独立二级页由「我的」顶栏齿轮图标与底部「应用与设置」卡片进入）路由与全局弹层。
 - **`ui/`**：Jetpack Compose 页面与组件（音频库/作品页、播放列表、在线搜索、播放页、下载与任务、设置、剪贴板导入与主题）。
 - **`playback/`**：Media3 `PlaybackService`（`mediaPlayback` 前台服务）、混合队列事务、试听隔离与队列替换撤销、收听进度检查点、在线流解析及字幕加载与桌面字幕。
-- **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）、Japanese ASMR 章节切分及 Room v27 本地库（显式迁移）。数据库不参与系统云备份和换机传输，本地歌单也不会自动迁移。
+- **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）、Japanese ASMR 章节切分及 Room v28 本地库（显式迁移）。数据库不参与系统云备份和换机传输，本地歌单也不会自动迁移。
 - **`asmr/`、`dlsite/`、`japaneseasmr/`、`bilibili/`、`youtube/`**：各在线来源的网络客户端、解析器、签名脚本与鉴权逻辑。
 
 ## 进阶配置、测试与限制
@@ -146,9 +158,9 @@ cd Android
 - **存储与并发**：「设置 → 存储」提供「下载管理」（音频 / 字幕分段，也可从「我的」底部「应用与设置」卡片直达）、「同时下载任务数」（1–5，默认 3）与「清理缓存」（仅清理 `cacheDir`，默认上限 200 MB，不删除 `filesDir` 中的已下载音频与字幕）。
 - **DLsite 在线作品详情**：退出登录或切换账号后，返回同一作品会重新加载已购状态、Play 文件树及译者的已购标记。重新登录验证失败或取消时，已有会话可继续播放和下载。已购列表同步失败时，错误提示与重试入口在滚动中保持可见。
 - **Japanese ASMR 章节切分**：末章不足 500 毫秒时并入上一章，预览与章节列表可一起滚动。批量下载跳过已切分曲目，包括与 DLsite 完整包一起下载的情况。重切复用曲目时，回收已不再使用的旧音频副本并保留字幕关联。
-- **删除副本与字幕保留**：所有来源删除本地音频副本时均保留在线曲目；若音频带有生成字幕会询问是否一并删除（B 站视频自带字幕随音轨删除）。仅删除生成字幕不影响手动字幕绑定。
+- **删除副本与字幕保留**：普通删除下载时保留在线曲目；若音频带有生成字幕会询问是否一并删除（B 站视频自带字幕随音轨删除）。仅删除生成字幕不影响手动字幕绑定。
 - **队列中的本地副本**：Japanese ASMR 单曲、切分章节和 B 站音轨的本地副本在应用外被删除后，仍指向该文件的队列项会在播放器读取失败时进入恢复流程。应用内重切或删除章节副本会自动刷新队列，包含未关联库内曲目的章节。
-- **字幕优先级与悬浮窗**：加载优先级为「手动关联（含 ±0.5s 微调） > 本机/作品同源及跨来源借用（默认开启） > 远端或 B 站字幕」；桌面字幕需授予 `SYSTEM_ALERT_WINDOW`。
+- **字幕优先级与悬浮窗**：加载优先级为「手动关联（含 ±0.5s 微调） > 本机/作品同源及跨来源借用（默认开启） > 远端或 B 站字幕 > 内嵌同步歌词」；桌面字幕需授予 `SYSTEM_ALERT_WINDOW`。
 - **本地目录关联**：普通目录关联为作品时，优先匹配已购 DLsite，其次匹配 asmr.one；本地目录可少于作品文件，但不可多出作品外文件。
 
 </details>

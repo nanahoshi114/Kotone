@@ -66,7 +66,7 @@ class DownloadStatusConverter {
         HiddenWorkEntryEntity::class,
         SearchHistoryEntity::class,
     ],
-    version = 27,
+    version = 28,
     exportSchema = false,
 )
 @TypeConverters(TrackSourceConverter::class, FileKindConverter::class, DownloadStatusConverter::class)
@@ -98,6 +98,9 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal val MIGRATION_24_25: Migration
             get() = com.nanahoshi.audioplayer.data.db.MIGRATION_24_25
+
+        internal val MIGRATION_27_28: Migration
+            get() = com.nanahoshi.audioplayer.data.db.MIGRATION_27_28
 
         internal val MIGRATION_26_27: Migration
             get() = com.nanahoshi.audioplayer.data.db.MIGRATION_26_27

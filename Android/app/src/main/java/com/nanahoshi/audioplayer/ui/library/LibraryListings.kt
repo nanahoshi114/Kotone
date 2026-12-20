@@ -97,7 +97,8 @@ internal data class LibraryListKey(
     val withSubtitlesOnly: Boolean = false,
 )
 
-internal data class LoadedLibraryListing(val key: LibraryListKey, val listing: LibraryListing)
+// A missing result is loading; a completed request with no listing is a recoverable filter failure.
+internal data class LoadedLibraryListing(val key: LibraryListKey, val listing: LibraryListing?)
 
 internal fun libraryListKey(folderId: Long?, filter: LibrarySourceFilter, query: String): LibraryListKey =
     LibraryListKey(folderId, if (folderId == null) filter else LibrarySourceFilter.ALL, query.isNotBlank())
@@ -330,38 +331,6 @@ internal fun readableSubtitleNames(files: List<LibraryFileEntity>, readable: (St
     files.filter { isSubtitleFile(it.name) && (it.localUri?.let(readable) ?: it.remoteUrl.isNotBlank()) }
         .groupBy({ it.folderId }, { it.name })
 
-internal fun AppGraph.libraryMatches(context: Context, offline: Boolean, subtitlesOnly: Boolean, source: TrackSource?) =
-    if (!offline && !subtitlesOnly) flowOf(LibraryMatches(null, null))
-    else combine(
-        library.observeAllFolders(), library.observeTracks(), library.observeAllFiles(),
-        db.invalidationTracker.createFlow("track_subtitles", "whisper_jobs", "subtitle_publications"),
-        subtitles.revision,
-    ) { folders, all, files, _, _ ->
-        val tracks = all.filter { source == null || it.source == source }
-        val stored = if (!offline) null else tracks.filter { track ->
-            LocalAudio.hasStoredCopy(context, track.localUri)
-        }.mapTo(hashSetOf()) { it.id }
-        val badges = if (!subtitlesOnly) null else {
-            val ids = subtitleBindings.verifiedBadgeIds(tracks).toMutableSet()
-            val names = readableSubtitleNames(files) { uri -> LocalAudio.hasStoredCopy(context, uri) }
-            val boundIds = tracks.chunked(500).flatMap { group ->
-                db.trackSubtitles().getForTracks(group.map { it.id })
-            }.mapTo(hashSetOf()) { it.trackId }
-            tracks.forEach {
-                if (it.id !in boundIds && pickSubtitleName(it.title, names[it.folderId].orEmpty()) != null) ids.add(it.id)
-            }
-            ids
-        }
-        val matches = LibraryMatches(stored, badges)
-        val byId = folders.associateBy { it.id }
-        val parents = hashSetOf<Long>()
-        tracks.filter { matches.accepts(it.id) }.forEach {
-            var id = it.folderId
-            while (id != null && parents.add(id)) id = byId[id]?.parentId
-        }
-        matches.copy(parents = parents)
-    }.flowOn(Dispatchers.IO)
-
 internal data class OfflineQueue<T>(val items: List<T>, val skipped: Int, val startIndex: Int) {
     val notice get() = when {
         items.isEmpty() -> R.string.offline_none
@@ -445,11 +414,16 @@ internal fun visibleWorkTracks(
     val default = tree.defaultPath(pref, null, hidden)
         .takeIf { path -> path.drop(1).all { it.isVisibleWorkChild(null, original?.folders) } }
         ?.last()
-    return tracks.filter { track ->
-        track.id !in hidden.tracks &&
-            (track.source != TrackSource.DLSITE || original == null || track.id in original.tracks) &&
-            (default == null || tree.paths[track.folderId]?.any { it.id == default.id } == true)
+    return visibleMatchTracks(tracks, hidden, original).filter { track ->
+        default == null || tree.paths[track.folderId]?.any { it.id == default.id } == true
     }
+}
+
+internal fun visibleMatchTracks(
+    tracks: List<TrackEntity>, hidden: HiddenEntries, original: LibraryRepository.OriginalContents?,
+) = tracks.filter { track ->
+    track.id !in hidden.tracks &&
+        (track.source != TrackSource.DLSITE || original == null || track.id in original.tracks)
 }
 
 private fun ContentIdentity.legacyKey(): String? {

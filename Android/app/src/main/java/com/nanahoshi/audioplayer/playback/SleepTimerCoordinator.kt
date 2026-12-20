@@ -3,7 +3,6 @@ package com.nanahoshi.audioplayer.playback
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.jaSplitEntry
-import com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver
 import com.nanahoshi.audioplayer.japaneseasmr.jaWorkPathKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +54,10 @@ internal class SleepTimerCoordinator(
     private var activeTotalMs: Long = 0L
     private var originalVolume: Float? = null
     private val state get() = signals.state.value
+
+    fun deadlineEpochMs(): Long? = if (state is SleepTimerState.Minutes) {
+        System.currentTimeMillis() + (deadlineElapsedMs - elapsedMs()).coerceAtLeast(0L)
+    } else null
 
     fun minutes(totalMs: Long) {
         if (totalMs <= 0) return
@@ -203,20 +206,21 @@ internal class SleepTimerCoordinator(
 internal suspend fun AppDatabase.chapterBoundary(
     queueItemId: Long,
     positionMs: Long,
-    resolver: JaChapterResolver? = null,
+    resolver: ChapterResolver? = null,
     durationFallbackMs: Long = 0L,
 ): Long? = withContext(Dispatchers.IO) {
     val row = queue().snapshot().firstOrNull { it.queueItemId == queueItemId } ?: return@withContext null
-    if (row.source != TrackSource.JAPANESE_ASMR) return@withContext null
-    val split = row.trackId?.let { jaChapterSplits().entryForTrack(it) } ?: jaSplitEntry(row.remoteUrl)
-    if (split != null) return@withContext split.durationMs.takeIf { split.active && it > positionMs }
-    val source = row.trackId?.let { jaDownloads().entryForTrack(it) }
-        ?: row.localUri?.let { jaDownloads().entryForPath(it) }
-        ?: if (row.workno != null && row.fileKey != null) jaDownloads().entry(row.workno, row.fileKey) else null
-    if (source != null) {
-        val active = jaChapterSplits().activeEntriesForSource(source.rj, jaWorkPathKey(source.relativePath))
-        active.singleOrNull { positionMs in (it.actualStartUs / 1000) until (it.actualEndUs / 1000) }
-            ?.actualEndUs?.div(1000)?.let { return@withContext it }
+    if (row.source == TrackSource.JAPANESE_ASMR) {
+        val split = row.trackId?.let { jaChapterSplits().entryForTrack(it) } ?: jaSplitEntry(row.remoteUrl)
+        if (split != null) return@withContext split.durationMs.takeIf { split.active && it > positionMs }
+        val source = row.trackId?.let { jaDownloads().entryForTrack(it) }
+            ?: row.localUri?.let { jaDownloads().entryForPath(it) }
+            ?: if (row.workno != null && row.fileKey != null) jaDownloads().entry(row.workno, row.fileKey) else null
+        if (source != null) {
+            val active = jaChapterSplits().activeEntriesForSource(source.rj, jaWorkPathKey(source.relativePath))
+            active.singleOrNull { positionMs in (it.actualStartUs / 1000) until (it.actualEndUs / 1000) }
+                ?.actualEndUs?.div(1000)?.let { return@withContext it }
+        }
     }
     if (resolver != null) {
         val chapters = resolver.resolve(row)

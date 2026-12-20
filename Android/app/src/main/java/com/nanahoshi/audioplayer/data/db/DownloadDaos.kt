@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class SubtitleDownloadPath(val id: Long, val localPath: String?)
+
 @Dao
 interface DownloadDao {
     @Query("UPDATE downloads SET progressSummary = :summary WHERE id = :id")
@@ -42,6 +44,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE pendingBiliSubtitle = 1 AND status = 'DONE' ORDER BY id")
     suspend fun pendingBiliSubtitles(): List<DownloadEntity>
 
+    @Query("SELECT * FROM downloads WHERE pendingBiliSubtitle = 1 OR status IN ('QUEUED','RUNNING')")
+    suspend fun protectedCopies(): List<DownloadEntity>
+
     @Query("SELECT * FROM downloads WHERE status IN ('QUEUED', 'RUNNING')")
     suspend fun active(): List<DownloadEntity>
 
@@ -62,6 +67,10 @@ interface DownloadDao {
 
     @Query("SELECT * FROM downloads ORDER BY id DESC")
     fun observe(): Flow<List<DownloadEntity>>
+
+    // Exclude progress counters: a byte update must not restart subtitle verification.
+    @Query("SELECT id, localPath FROM downloads WHERE status = 'DONE' ORDER BY id")
+    fun observeSubtitlePaths(): Flow<List<SubtitleDownloadPath>>
 
     @Query("SELECT * FROM downloads WHERE dismissedAt IS NULL ORDER BY id DESC")
     fun observeVisible(): Flow<List<DownloadEntity>>
@@ -134,4 +143,10 @@ interface DownloadDao {
 
     @Query("SELECT * FROM downloads WHERE remoteUrl = :url ORDER BY id DESC LIMIT 1")
     suspend fun latestForUrl(url: String): DownloadEntity?
+
+    @Query("SELECT * FROM downloads WHERE id IN (SELECT MAX(id) FROM downloads WHERE remoteUrl IN (:urls) GROUP BY remoteUrl)")
+    suspend fun latestForUrls(urls: List<String>): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE source = 'JAPANESE_ASMR' AND status = 'DONE' AND workKey IN (:posts)")
+    suspend fun finishedForPosts(posts: List<String>): List<DownloadEntity>
 }

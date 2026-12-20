@@ -15,8 +15,8 @@ android {
         applicationId = "com.nanahoshi.audioplayer"
         minSdk = 24
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -61,6 +61,7 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.dash)
     implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.inspector)
     implementation(libs.androidx.media3.muxer)
     implementation(libs.jsoup)
     implementation(libs.androidx.media3.session)

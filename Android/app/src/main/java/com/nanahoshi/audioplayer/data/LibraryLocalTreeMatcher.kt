@@ -25,34 +25,44 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
     private val dlsite get() = repo.dlsite
 
     suspend fun importFile(uri: Uri, folderId: Long? = null): TrackEntity = withContext(Dispatchers.IO) {
-        upsertLocal(uri, folderId)
+        context.registerSafGrant(uri) { upsertLocal(uri, folderId) }
     }
 
-    suspend fun importTree(uri: Uri, folderId: Long?, keepStructure: Boolean): Int = withContext(Dispatchers.IO) {
-        val root = LocalAudio.readTree(context, uri) ?: return@withContext 0
+    suspend fun importTree(uri: Uri, folderId: Long?, keepStructure: Boolean): ScanResult = withContext(Dispatchers.IO) {
+        val root = (if (keepStructure) context.scanAudioTree(uri) else LocalAudio.readTree(context, uri))
+            ?: return@withContext ScanResult(0)
         val preparedByKey = LinkedHashMap<String, PreparedLocalAudio>()
         if (keepStructure) {
-            val prepared = prepareLocalNode(root, preparedByKey)
-            db.withTransaction {
-                val seen = HashSet<String>()
-                val filtered = filterNewLocalNode(prepared, seen) ?: return@withTransaction 0
-                insertPreparedNode(filtered, folderId)
+            repo.workImportLock.withLock {
+                context.registerSafGrant(uri) {
+                    val existing = linkedRoot(db.folders().all(), uri.toString())
+                    if (existing != null) return@registerSafGrant repo.rescanLocked(existing.id, replacement = null, scanned = root)
+                    val prepared = prepareLocalNode(root, preparedByKey)
+                    db.withTransaction {
+                        val seen = LocalClaims(db.queue().localCandidates())
+                        val filtered = filterNewLocalNode(prepared, seen) ?: return@withTransaction ScanResult(0)
+                        val linked = db.ordinaryParent(folderId) && context.persistedRead(uri)
+                        ScanResult(insertPreparedNode(filtered, folderId, if (linked) uri.toString() else null, linked))
+                    }.also { context.rememberLabels(root) }
+                }
             }
         } else {
             val preparedFiles = root.allFiles().mapNotNull { fileUri ->
                 prepareLocalAudio(fileUri, preparedByKey)
             }
-            if (preparedFiles.isEmpty()) return@withContext 0
-            db.withTransaction {
-                val seen = HashSet<String>()
-                var inserted = 0
-                for (item in preparedFiles) {
-                    if (!seen.add(item.key)) continue
-                    if (db.tracks().findByLocalUri(item.key) != null) continue
-                    insertPreparedLocal(item, folderId)
-                    inserted++
+            if (preparedFiles.isEmpty()) return@withContext ScanResult(0)
+            context.registerSafGrant(uri) {
+                db.withTransaction {
+                    val seen = LocalClaims(db.queue().localCandidates())
+                    var inserted = 0
+                    for (item in preparedFiles) {
+                        if (!seen.claim(item.key)) continue
+                        if (db.tracks().findByLocalUri(item.key) != null) continue
+                        insertPreparedLocal(item, folderId)
+                        inserted++
+                    }
+                    ScanResult(inserted)
                 }
-                inserted
             }
         }
     }
@@ -156,20 +166,22 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
                     var linked = 0
                     var busy = 0
                     try {
-                        db.withTransaction {
-                            for ((index, remote) in fit.assignment.tracks) {
-                                val track = db.tracks().getById(remote.storageKey.toLong()) ?: continue
-                                // 已经下载到 App 目录的曲目保留下载副本。
-                                if (track.localUri?.startsWith("/") == true) continue
-                                val uri = picked.getValue(index).toString()
-                                // 同一个本地文件已经挂在别的曲目上时跳过，不覆盖，也不撞唯一索引。
-                                val owner = db.tracks().findByLocalUri(uri)
-                                if (owner != null && owner.id != track.id) {
-                                    busy += 1
-                                    continue
+                        context.registerSafGrant(treeUri) {
+                            db.withTransaction {
+                                for ((index, remote) in fit.assignment.tracks) {
+                                    val track = db.tracks().getById(remote.storageKey.toLong()) ?: continue
+                                    // 已经下载到 App 目录的曲目保留下载副本。
+                                    if (track.localUri?.startsWith("/") == true) continue
+                                    val uri = picked.getValue(index).toString()
+                                    // 同一个本地文件已经挂在别的曲目上时跳过，不覆盖，也不撞唯一索引。
+                                    val owner = db.tracks().findByLocalUri(uri)
+                                    if (owner != null && owner.id != track.id) {
+                                        busy += 1
+                                        continue
+                                    }
+                                    db.tracks().updateLocalUri(track.id, uri)
+                                    linked += 1
                                 }
-                                db.tracks().updateLocalUri(track.id, uri)
-                                linked += 1
                             }
                         }
                     } catch (failure: Exception) {
@@ -410,6 +422,7 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         val name: String,
         val files: List<PreparedLocalAudio>,
         val children: List<PreparedLocalNode>,
+        val documentId: String?,
     )
 
     private suspend fun prepareLocalAudio(
@@ -427,28 +440,31 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         cache: MutableMap<String, PreparedLocalAudio>,
     ): PreparedLocalNode = PreparedLocalNode(
         name = node.name,
+        documentId = node.documentId,
         files = node.files.mapNotNull { prepareLocalAudio(it, cache) },
         children = node.children.map { prepareLocalNode(it, cache) },
     )
 
     private suspend fun filterNewLocalNode(
         node: PreparedLocalNode,
-        seen: MutableSet<String>,
+        seen: LocalClaims,
     ): PreparedLocalNode? {
         val newFiles = node.files.filter { item ->
-            seen.add(item.key) && db.tracks().findByLocalUri(item.key) == null
+            seen.claim(item.key) && db.tracks().findByLocalUri(item.key) == null
         }
         val newChildren = node.children.mapNotNull { filterNewLocalNode(it, seen) }
         if (newFiles.isEmpty() && newChildren.isEmpty()) return null
-        return PreparedLocalNode(node.name, newFiles, newChildren)
+        return node.copy(files = newFiles, children = newChildren)
     }
 
-    private suspend fun insertPreparedNode(node: PreparedLocalNode, parentId: Long?): Int {
+    private suspend fun insertPreparedNode(node: PreparedLocalNode, parentId: Long?, tree: String?, linked: Boolean): Int {
         val position = db.folders().maxPosition(parentId) + 1
         val id = db.folders().insert(
             FolderEntity(
                 parentId = parentId,
                 name = node.name,
+                treeUri = tree,
+                treeDocumentId = node.documentId.takeIf { linked },
                 position = position,
                 addedAt = System.currentTimeMillis(),
             ),
@@ -459,7 +475,7 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
             count++
         }
         for (child in node.children) {
-            count += insertPreparedNode(child, id)
+            count += insertPreparedNode(child, id, null, linked)
         }
         return count
     }
@@ -487,6 +503,12 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         val key = uri.toString()
         db.tracks().findByLocalUri(key)?.let { return it }
         val metadata = LocalAudio.readMetadata(context, uri)
-        return insertPreparedLocal(PreparedLocalAudio(key, metadata), folderId)
+        return db.withTransaction {
+            db.tracks().findByLocalUri(key)?.let { return@withTransaction it }
+            val claims = LocalClaims(db.queue().localCandidates())
+            claims.owner(key)?.let { return@withTransaction it }
+            if (!claims.claim(key)) throw BindingConflict()
+            insertPreparedLocal(PreparedLocalAudio(key, metadata), folderId)
+        }
     }
 }

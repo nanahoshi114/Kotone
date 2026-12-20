@@ -120,6 +120,9 @@ interface HistoryAndAssetsDao : ListeningHistoryDao {
     @Query("SELECT * FROM recent_playback ORDER BY playedAtMs DESC, workKey")
     fun observeRecent(): Flow<List<RecentPlaybackEntity>>
 
+    @Query("DELETE FROM recent_playback WHERE workKey = :work AND contentKey = :content")
+    suspend fun removeRecent(work: String, content: String)
+
     @Query("SELECT * FROM recent_playback WHERE workKey = :workKey")
     suspend fun recentForWork(workKey: String): RecentPlaybackEntity?
 

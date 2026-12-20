@@ -56,6 +56,8 @@ data class FolderEntity(
     val workMeta: String? = null,
     val contentSource: String? = null,
     val biliBvid: String? = null,
+    val treeUri: String? = null,
+    val treeDocumentId: String? = null,
 )
 
 @Entity(

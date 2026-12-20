@@ -98,15 +98,35 @@ internal suspend fun ListeningHistoryDao.adoptListeningIdentity(old: ContentIden
     deleteOffsets(old.contentKey)
 }
 
+internal fun migratedRecent(row: RecentPlaybackEntity, destination: RecentPlaybackEntity?, new: ContentIdentity) =
+    if (destination != null && destination.playedAtMs > row.playedAtMs) destination
+    else row.copy(workKey = new.workKey, contentKey = new.contentKey, sourceKind = new.source.name)
+
 internal suspend fun HistoryAndAssetsDao.adoptIdentity(
-    old: ContentIdentity, new: ContentIdentity, trackId: Long, indexed: Boolean = false,
+    old: ContentIdentity, new: ContentIdentity, trackId: Long, indexed: Boolean = false, retainWork: Boolean = false,
 ) {
     if (old.contentKey == new.contentKey) return
+    recentForWork(old.workKey)?.takeIf { it.contentKey == old.contentKey }?.let { row ->
+        val merged = migratedRecent(row, recentForWork(new.workKey), new)
+        removeRecent(old.workKey, old.contentKey)
+        saveRecent(merged)
+    }
     adoptListeningIdentity(old, new, trackId)
     moveBookmarks(old.contentKey, new.contentKey, new.workKey)
     moveCollection(old.contentKey, new.contentKey, "TRACK", new.source.name)
     removeCollection(old.contentKey, "TRACK")
     if (indexed) return
+    if (retainWork) {
+        val pref = workPref(old.workKey)
+        if (pref?.lastContentKey == old.contentKey) {
+            if (workPref(new.workKey) == null) saveWorkPref(pref.copy(
+                workKey = new.workKey, lastContentKey = new.contentKey,
+                defaultFolderId = null, defaultFolderKey = null,
+            ))
+            saveWorkPref(pref.copy(lastContentKey = null, lastTrackId = null, lastFolderId = null))
+        }
+        return
+    }
     moveLastContent(old.contentKey, new.contentKey)
     // A previous sibling may already have moved the entire work.
     val works = listOf(old.workKey, new.workKey)

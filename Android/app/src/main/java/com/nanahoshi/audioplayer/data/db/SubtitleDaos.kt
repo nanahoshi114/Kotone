@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TrackSubtitleDao {
+    @Query("SELECT uri FROM track_subtitles WHERE uri IS NOT NULL")
+    suspend fun storageUris(): List<String>
+
     @Query("SELECT * FROM track_subtitles WHERE trackId = :trackId")
     fun observeForTrack(trackId: Long): Flow<TrackSubtitleBindingEntity?>
 
@@ -42,8 +45,15 @@ interface TrackSubtitleDao {
     suspend fun allAppPaths(): List<String>
 }
 
+data class DoneSubtitleKey(
+    val id: Long, val trackId: Long?, val fingerprint: String, val localPath: String?, val awaitRemoteUrl: String?,
+)
+
 @Dao
 interface WhisperDao {
+    @Query("SELECT id, trackId, fingerprint, localPath, awaitRemoteUrl FROM whisper_jobs WHERE status = 'DONE' ORDER BY id")
+    fun observeDoneSubtitleKeys(): Flow<List<DoneSubtitleKey>>
+
     @Query("UPDATE whisper_jobs SET progressSummary = :summary WHERE id = :id")
     suspend fun setProgressSummary(id: Long, summary: String?)
 

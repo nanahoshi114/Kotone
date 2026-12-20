@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.nanahoshi.audioplayer.R
@@ -85,6 +87,7 @@ internal fun AudioTuningSheet(
     onSetAbLoopB: () -> Unit = {},
     onClearAbLoop: () -> Unit = {},
     playbackTuning: PlaybackTuning = PlaybackTuning(),
+    onBalanceChange: (Float) -> Unit = {},
     onLoudnessBoostEnabledChange: (Boolean) -> Unit = {},
     onLoudnessBoostLevelMbChange: (Int) -> Unit = {},
     onPauseRewindEnabledChange: (Boolean) -> Unit = {},
@@ -191,7 +194,8 @@ internal fun AudioTuningSheet(
                     )
                 }
             }
-            if (channelMode != ChannelMode.NORMAL && channelStatus == ChannelStatus.BYPASSED) {
+            BalanceControls(playbackTuning.channelBalance, onBalanceChange)
+            if ((channelMode != ChannelMode.NORMAL || playbackTuning.channelBalance != 0f) && channelStatus == ChannelStatus.BYPASSED) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -382,6 +386,32 @@ internal fun AudioTuningSheet(
                     enabled = abLoop.hasA || abLoop.isActive,
                     destructive = true,
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BalanceControls(value: Float, change: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val center = stringResource(R.string.player_balance_center)
+    val left = stringResource(R.string.player_balance_left)
+    val right = stringResource(R.string.player_balance_right)
+    val label = if (value == 0f) center else stringResource(
+        R.string.player_balance_amount, if (value < 0f) left else right, (kotlin.math.abs(value) * 100).roundToInt(),
+    )
+    Column(modifier) {
+        val title = stringResource(R.string.player_balance, label)
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Slider(
+            value = value,
+            onValueChange = change,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = title },
+            valueRange = -1f..1f,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((preset, text) in listOf(-1f to left, 0f to center, 1f to right)) {
+                AppFilterChip(selected = value == preset, onClick = { change(preset) }, label = text)
             }
         }
     }

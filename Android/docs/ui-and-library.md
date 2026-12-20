@@ -39,7 +39,9 @@
 ### 作品筛选与进度
 
 - 根目录可通过排序旁的统一筛选面板按来源、显示条件（仅看离线 / 仅看有字幕）、作品完成状态以及声优/社团/标签进行实时组合筛选；切换完成状态、来源或元数据条件时清空多选。普通目录不套用作品完成度、来源或声优/社团/标签筛选。
-- 作品资料按目录 ID 和来源编号补全。同一会话内成功后不再请求，失败后等待 10 分钟才可重试，取消后可立即重试。资料获取失败不阻止加载作品文件与切换文件来源。
+- 作品资料按目录 ID 和来源编号补全。同一会话内成功后不再请求，失败后等待 10 分钟才可重试，取消后可立即重试。资料在后台补全，不阻塞已有文件的浏览、筛选与来源切换。未填充文件的作品仍需在线获取目录。
+- 筛选条件以搜索栏下方的单行胶囊显示，可横向滚动、逐项移除；长标签省略显示，移除操作保留完整无障碍说明。音频库和作品页切换离线或字幕条件时显示「正在筛选…」，不展示旧条件的列表。无匹配时可清除筛选；计算失败时可重试。
+- 「仅看有字幕」不发起在线字幕探测。作品徽标与筛选使用同一判定。手动关闭、手动文件失效、生成结果为空或未绑定的生成文件损坏时，不回退到同名候选；手动绑定的库内文件须有可解析的本地字幕。无显式绑定时仍允许同目录同名的远程候选（见 B22），这不保证可离线播放。元数据补全按目录去重，最多同时处理三个请求。封面、元数据补全及外部文档提供方可能独立联网。
 - 计算完成度时排除隐藏内容。默认目录及沿途子目录都必须可见；原包中的目录失效时回到作品根目录计算。Japanese ASMR 下载条目变化会触发重算。
 - 当前编号与兼容编号都有进度时，优先采用已完成或有播放位置的记录，再依次比较播放时间、位置和完成标记。此规则仅用于读取已有进度，不改写 RJ 编号。
 
@@ -69,7 +71,9 @@
 
 - 通过 `PlayerViewModel` 订阅 `subtitleDisplayMode`、`subtitleOffsetMs`、`readerFontScale`、`readerLineSpacing`。使用 `setSubtitleDisplayMode` / `cycleSubtitleDisplayMode`、`adjustSubtitleOffset` / `resetSubtitleOffset` 和对应字号、行距 setter。阅读器与选择器共用应用级 180 ms 写入器；调整只移位已有字幕，不重取网络。写前在事务内核对内容、来源和绑定版本。归零时界面为 0，写入回调为 null，来源偏好存 0，覆盖旧偏移。生成字幕不可用时自动字幕只使用自己的来源偏好，缺省为 0。选择器同时观察当前已解析字幕与 Room，来源变化不依赖数据库刷新。提交时重查绑定、内容与实际来源，不重新请求远程字幕。
 - 阅读器操作：`deleteOriginalSubtitle`、`deleteTranslatedSubtitle`、`unbindSubtitle`、`regenerateSubtitle`。只删除可管理的生成语言或翻译覆盖，不删除外部原件；重新生成仍走准备与确认。桌面锁定前展示 `desktopLockExplanation`；订阅 `desktopLocked`、`showDesktopUnlockHint`，用 `setDesktopLocked`、`dismissDesktopUnlockHint`、`unlockDesktop`。关闭提示不解锁，应用内解锁入口不得依赖提示是否可见。
-- 声道用 `channelMode` / `channelStatus` / `setChannelMode`；循环用 `repeatMode` / `cycleRepeatMode` / `setRepeatMode`，倍速用 `playbackSpeed` / `setPlaybackSpeed`。定时用 `sleepTimerState`、`startSleepMinutes`（分钟）、`startSleepAtTrackEnd`、`startSleepAtChapterEnd`、`cancelSleepTimer`。只有当前 JA 章节边界有效才替换现有定时；试听自然结束不取消分钟计时，过期后恢复队列但不自动播放。
+- 调音与设置共用持久化的 `channelBalance`（−1 全左、0 居中、+1 全右，绝对值小于 0.02 归零）。PCM 16 位立体声先互换或混合，再衰减对侧，硬件直出或不支持的格式旁路。
+- `ChapterResolver` 为 Japanese ASMR 保留原章节策略及专属物理切分；其他来源从本地文件或可定位的 SAF 描述符读取 ID3 CHAP、Vorbis 章节或 MP4/M4B 的 Nero chpl。按 URI、大小和修改时间在内存缓存最多 32 项，不复制音频。首个读取者取消后，仍在等待的调用方可重新探测。没有手动绑定、生成字幕、平台字幕、库内或同目录字幕时才使用带时间戳的内嵌歌词；关闭字幕不会回退。SYLT 仅支持毫秒时间基。
+- 声道用 `channelMode` / `channelStatus` / `setChannelMode`；循环用 `repeatMode` / `cycleRepeatMode` / `setRepeatMode`，倍速用 `playbackSpeed` / `setPlaybackSpeed`。定时用 `sleepTimerState`、`startSleepMinutes`（分钟）、`startSleepAtTrackEnd`、`startSleepAtChapterEnd`、`cancelSleepTimer`。只有当前章节边界有效才替换现有定时；试听自然结束不取消分钟计时，过期后恢复队列但不自动播放。
 - `addBookmark(note, withSubtitleExcerpt)`、`bookmarksForCurrentItem` 和 `workReturnTarget` 跟随当前队列项；收藏、稍后听在点击时捕获队列项 ID，异步期间切歌丢弃旧操作。脱离曲目关联的 JA 文章按 post ID 回查库内作品。B 站通过 `BiliVideoViewModel.hasSubtitle(track)` 读取分 P 徽标，`bindPartSubtitle(track)` 设置 `bindingTrack`，关闭时调用 `dismissPartSubtitle()`。徽标不主动联网，显式禁用优先，检查手动绑定、生成字幕或本地缓存。库内字幕必须能从本地读出有效字幕行；仅有远程候选标为 REMOTE_UNVERIFIED，不显示为已验证。
 
 ### G3-Fix：2B 库与个人资产接口
@@ -101,6 +105,7 @@ Phase 2C（`B20–B26`）Core 与 Compose UI 已全部接入上线，全部接�
 ### B22：LibraryViewModel
 
 - `offlineOnly`、`withSubtitlesOnly` 均为 `MutableStateFlow<Boolean>`，默认 false；`toggleOfflineOnly()`、`setOfflineOnly(enabled: Boolean)`、`toggleWithSubtitlesOnly()`、`setWithSubtitlesOnly(enabled: Boolean)`、`clearExtraFilters()`。两个条件取交集，直接共享 AppGraph.libraryOfflineOnly / libraryWithSubtitlesOnly，独立作品页自动继承。目录字幕有本地 URI 时须验证副本，不能回退到远端地址；没有本地 URI 时须有非空远端地址。B 站分 P 播放、插播与追加同样复检离线副本，明确点中的分 P 不可用时不改播其他分 P。
+- 主列表只计算一份筛选结果，供界面展示和资料预取使用。字幕身份按最多 500 个去重曲目 ID 分批读取，听写任务按曲目、内容身份和本地路径分别取最新完成项，再核对身份。作品页只检查当前作品及来源，子目录导航复用匹配曲目和祖先目录集合；切换来源、字幕绑定、听写结果、文件关联或字幕修订变化时重算。多选插播、追加仅复检所选曲目。筛选祖先只按可见音轨计算，作品内可显式显示隐藏项。B 站字幕缓存成功后刷新，听写进度变化不触发全库字幕重查。
 - 使用 listing / workListing 的 entries 展示；点播传 `listing.playbackCandidates ?: visibleTracks`，保留离线过滤前的候选用于 IO 复检和计数。隐藏项与来源先排除；点中项不可用不替选，不提交空队列。插播追加复用现有入口。
 
 ### B23：Activity 级 ClipboardImportViewModel
@@ -147,3 +152,18 @@ Phase 3C（`C09 / C10`）核心与 Compose UI 已全部接入（沿用 Room v27�
 
 - **C09 数据与迁移（`SettingsScreen` / `SettingsViewModel`）**：「设置 → 数据与迁移」提供「导出迁移包」与「导入迁移包」入口，经 SAF `CreateDocument`（默认文件名 `audioplayer-backup-yyyyMMdd.json`）与 `OpenDocument` 读写 JSON。导出前弹出确认窗声明白名单范围与零凭证/零本地音频保证，并提供默认关闭的「同时导出最近播放与搜索历史」复选框；导入先经 `readAndInspectUri` 单次流式解码校验并展示导出时间、平台及各分类条数预览弹窗，仅当 `preview.hasPrivacyData` 为真时呈现默认关闭的隐私历史导入复选框，确认后调用 `importBundle` 合并并弹窗汇报合并条数及 `skippedPlaylistItems`。全程以 `exportingBackup` / `importingBackup` 防重复提交，并通过 `graph.showError` 安全呈现 `PortableBackupException`。
 - **C10 临时听写缓存模式与缓存分项（`SubtitlePrepSheet` / `CacheScreen`）**：当 `readiness.needsLibrarySave && readiness.supportsTempMedia` 时，`SubtitlePrepSheet` 展示二选一单选卡（默认选中「仅临时缓存生成（不入库）」，隐藏入库/下载与 DLsite 下载方式卡、保留云端上传确认，提交 `SubtitlePrepOperation.TEMP_MEDIA_ONLY` + `tempMediaConfirmed = true`；切换至「加入音频库并下载后生成」则恢复原有确认流程）。`CacheViewModel` 与 `CacheSettingsBody` 在刷新、调整上限与清理时同步统计 `graph.tempMedia.usageBytes()` 并在存储卡片中展示临时听写缓存分项占用与 24 小时清理边界。
+
+## 外部目录重扫与修复
+
+普通目录按结构导入并取得持久授权后，从目录菜单重新扫描。扫描完成后列出未找到的曲目，可逐首重新关联；权限撤销时选「重新授权或关联目录」。扫描失败不提交差异。导入与重扫按规范化文档身份去重；重复导入已关联目录会重扫并刷新已修复曲目的播放地址。文档 ID 变化时，若新旧时长都已知且相差超过 2 秒，同名也不自动换绑。目录优先按文档 ID、其次按同级精确名称匹配；音频按 URI、同目录唯一文件名及跨目录唯一文件名匹配，无法推断的移动请手动修复。修复保留曲目编号、字幕和播放列表，移除仍须单独确认。平铺导入不建立目录授权记录。
+
+## P02
+
+- `PlayerClient` 构造时不绑定服务。前台界面首次请求同步或主动播控时才建立共享的 MediaController 连接。桌面小组件和快捷设置读取 `PlaybackSnapshotStore`，不依赖界面每 400 ms 刷新的播放进度。
+- 点击小组件封面或标题打开应用。非活动时先核对 Room 队列与快照，队列为空、身份失效或本地文件不可读时按钮也进入应用；有队列时，由不可导出的接收器处理播放/暂停、上一首和下一首。冷启动先检查已保存的队列和本地曲目可读性，等待服务恢复结束后再持锁检查队列代次和试听所有权。切歌不强制续播。封面通过应用的 Coil 加载器异步生成 160 × 160 位图，失败时保留应用图标。
+- 「桌面字幕」需要悬浮窗权限。缺少权限时点击前往系统设置，授权后再点一次开启；已有权限时直接切换，与播放页共用开关。
+- 「定时关闭」在没有活动媒体时不可用，仅有上次队列不算活动媒体。有活动媒体时点击设置 30 分钟，再点取消；也能取消播放页设置的曲末或章末定时。
+
+## P03a 与 S04a
+
+播放页调音和设置共享左右平衡。PCM 16 位双声道先执行正常、左右互换或混合，再按平衡值（−1 至 1）衰减对侧，居中不衰减。导入支持 `.m4b`；章节用于跳转和章末定时，内嵌歌词仅作为字幕回退，不据此切分音频。

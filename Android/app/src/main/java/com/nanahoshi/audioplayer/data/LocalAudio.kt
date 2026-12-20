@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 object LocalAudio {
-    val extensions = setOf("mp3", "flac", "m4a", "wav", "aac", "ogg", "opus", "wma", "alac")
+    val extensions = setOf("mp3", "flac", "m4a", "m4b", "wav", "aac", "ogg", "opus", "wma", "alac")
 
     /** content: 关联是否仍可读取；失效或无权限时返回 false，供播放回退和下载判断共用。 */
     fun contentUriReadable(context: Context, uri: Uri): Boolean =
@@ -167,10 +167,14 @@ object LocalAudio {
 
 data class AudioProbe(val hasAudio: Boolean, val durationMs: Long?)
 
+data class ScannedAudio(val displayName: String, val size: Long?)
+
 data class AudioNode(
     val name: String,
     val files: List<Uri>,
     val children: List<AudioNode>,
+    val documentId: String? = null,
+    val details: Map<Uri, ScannedAudio> = emptyMap(),
 ) {
     fun allFiles(): List<Uri> = files + children.flatMap { it.allFiles() }
 }

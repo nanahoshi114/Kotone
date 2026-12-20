@@ -120,7 +120,7 @@ fun LibraryScreen(
     onManualImport: (String) -> Unit = {},
     viewModel: LibraryViewModel = viewModel(),
 ) {
-    val loaded by viewModel.listing.collectAsStateWithLifecycle(null)
+    val loaded by viewModel.listing.collectAsStateWithLifecycle()
     val sort by viewModel.sort.collectAsStateWithLifecycle()
     val sourceFilter by viewModel.sourceFilter.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -143,7 +143,8 @@ fun LibraryScreen(
     val listKey = libraryListKey(folderId, sourceFilter, searchQuery).copy(
         offlineOnly = offline, withSubtitlesOnly = subtitlesOnly,
     )
-    val listing = loaded?.takeIf { it.key == listKey }?.listing
+    val result = loaded?.takeIf { it.key == listKey }
+    val listing = result?.listing
     val folders = listing?.folders.orEmpty()
     val entries = listing?.entries.orEmpty()
     val isEmpty = listing != null && folders.isEmpty() && entries.isEmpty()
@@ -218,15 +219,52 @@ fun LibraryScreen(
     BackHandler(enabled = folderId != null && !selecting) { viewModel.up() }
     BackHandler(enabled = selecting) { viewModel.clearSelection() }
 
+    var repairTarget by rememberSaveable { mutableStateOf<Long?>(null) }
+    val repairFile = rememberLauncherForActivityResult(OpenPersistableDocument()) { uri ->
+        if (uri != null) repairTarget?.let {
+            viewModel.repairTrack(it, uri)
+        }
+        repairTarget = null
+    }
+    val scanReport by viewModel.scanReport.collectAsStateWithLifecycle()
+    scanReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = { viewModel.scanReport.value = null },
+            title = { Text(stringResource(R.string.library_saf_scan)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.library_saf_result, report.unchanged, report.added,
+                        report.repaired.size, report.missing.size))
+                    for (track in report.missing) {
+                        AppOutlinedButton(
+                            text = stringResource(R.string.library_saf_fix_title, track.title),
+                            onClick = {
+                                repairTarget = track.id
+                                viewModel.scanReport.value = null
+                                repairFile.launch(arrayOf("audio/*"))
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                AppTextButton(text = stringResource(R.string.common_close), onClick = { viewModel.scanReport.value = null })
+            },
+        )
+    }
+    val repairFolder = rememberLauncherForActivityResult(OpenPersistableTree()) { uri ->
+        if (uri != null) repairTarget?.let {
+            viewModel.scanFolder(it, uri)
+        }
+        repairTarget = null
+    }
     val openFile = rememberLauncherForActivityResult(OpenPersistableDocument()) { uri ->
         if (uri != null) {
-            persistRead(context, uri)
             viewModel.importFile(uri, play = false)
         }
     }
     val openFolder = rememberLauncherForActivityResult(OpenPersistableTree()) { uri ->
         if (uri != null) {
-            persistRead(context, uri)
             pendingTree = uri
         }
     }
@@ -302,7 +340,17 @@ fun LibraryScreen(
         },
     ) { topInset ->
         if (listing == null) {
-            Box(topInset.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingState() }
+            Box(topInset.fillMaxSize(), contentAlignment = Alignment.Center) {
+                when {
+                    result != null -> EmptyState(
+                        title = stringResource(R.string.library_filter_failed),
+                        actionLabel = stringResource(R.string.common_retry),
+                        onAction = viewModel::retryFilter,
+                    )
+                    offline || subtitlesOnly -> LoadingState(stringResource(R.string.library_filter_loading))
+                    else -> LoadingState()
+                }
+            }
         } else if (isEmpty) {
             if (listKey.isSearching) {
                 Column(
@@ -417,6 +465,10 @@ fun LibraryScreen(
                             } else {
                                 null
                             },
+                            onScan = if (folder.treeUri != null && folder.asmrWorkId == null && folder.asmrSourceId == null && folder.biliBvid == null)
+                                ({ viewModel.scanFolder(folder.id) }) else null,
+                            onRepair = if (folder.asmrWorkId == null && folder.asmrSourceId == null && folder.biliBvid == null)
+                                ({ repairTarget = folder.id; repairFolder.launch(null) }) else null,
                             onRecognize = if (folder.asmrSourceId == null && folder.asmrWorkId == null && folder.biliBvid == null) {
                                 {
                                     recognizeCode = rjHint(folder.name)
@@ -462,6 +514,7 @@ fun LibraryScreen(
                     onTrackDownload = { track -> notificationPermission.run { viewModel.downloadTrack(track) } },
                     onTrackDeleteDownloaded = viewModel::deleteDownloadedTrack,
                     onTrackDelete = { confirmTrackDelete = it },
+                    onRepairTrack = { repairTarget = it.id; repairFile.launch(arrayOf("audio/*")) },
                     onTrackBindSubtitle = { track -> bindingTrack = track },
                     onFileClick = { file -> if (selecting) viewModel.toggleFile(file.id) else onOpenPreview(file.id) },
                     onFileLongClick = { file -> viewModel.beginSelection(fileId = file.id) },
@@ -793,14 +846,6 @@ fun LibraryScreen(
 
 private fun rjHint(name: String): String =
     Regex("(?i)(?:RJ|VJ|BJ)\\d+").find(name)?.value?.uppercase().orEmpty()
-
-internal fun persistRead(context: Context, uri: Uri) {
-    try {
-        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    } catch (_: SecurityException) {
-        // The picker grant is still valid for this session.
-    }
-}
 
 internal class OpenPersistableDocument : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =

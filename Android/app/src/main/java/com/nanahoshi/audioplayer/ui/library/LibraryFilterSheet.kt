@@ -233,7 +233,6 @@ internal fun LibraryActiveFiltersRow(
                         activeFacet.name,
                     ),
                     onRemove = onClearFacet,
-                    modifier = Modifier.widthIn(max = 220.dp),
                 )
             }
         }
@@ -278,7 +277,8 @@ private fun LibraryActiveFilterPill(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                // LazyRow measures items with unbounded width. Reserve padding, gap and close icon.
+                modifier = Modifier.widthIn(max = 220.dp - 18.dp - 4.dp - 16.dp),
             )
             Icon(
                 imageVector = Icons.Default.Close,

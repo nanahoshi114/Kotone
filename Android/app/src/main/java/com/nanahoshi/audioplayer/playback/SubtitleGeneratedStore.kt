@@ -38,6 +38,10 @@ internal suspend fun SubtitleSource.relatedDone(row: QueuedTrack): List<WhisperJ
 
 internal suspend fun SubtitleSource.generatedState(row: QueuedTrack): GeneratedState {
     val job = findGeneratedJob(row) ?: return GeneratedState.Missing
+    return readGeneratedState(job)
+}
+
+internal fun SubtitleSource.readGeneratedState(job: WhisperJobEntity): GeneratedState {
     val file = generatedFile(job.fingerprint)
     if (file.name == ".json" || !file.isFile) return GeneratedState.Missing
     val document = parseGeneratedSubtitles(file.readText()) ?: return GeneratedState.Corrupt

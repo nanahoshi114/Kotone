@@ -67,6 +67,7 @@ internal class QueueOwnership {
         private set
     var trialSelectionRevision: Long? = null
         private set
+    @Volatile
     var suspended: SuspendedQueueSnapshot? = null
         private set
     var suppressedRepeatId: Long? = null

@@ -50,6 +50,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.collectLatest
+import com.nanahoshi.audioplayer.playback.AudioPlayerWidgetProvider
+import com.nanahoshi.audioplayer.playback.PlaybackSnapshotStore
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -100,6 +104,11 @@ class AppGraph(app: Application) {
     /** 进程级共享 HTTP 根客户端；JA 使用独立连接池，见 [HttpRoots]。 */
     val httpRoot: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.shared
     val db = AppDatabase.create(app)
+    private val purgeRecovery = launchGuarded(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), R.string.storage_purge_failed,
+    ) {
+        com.nanahoshi.audioplayer.data.reconcilePendingPurges(db, app.filesDir)
+    }
     val taskProgress = com.nanahoshi.audioplayer.data.TaskProgressCenter(db)
     val credentials = CredentialStore(app)
     val bilibili = BilibiliClient(credentials, httpRoot)
@@ -199,7 +208,7 @@ class AppGraph(app: Application) {
     internal val offlineWhisperModels = OfflineWhisperModel.entries.associateWith {
         OfflineWhisperModelManager(app.filesDir, it, httpRoot)
     }
-    val workStorageAnalyzer = com.nanahoshi.audioplayer.data.WorkStorageAnalyzer(app, db, subtitles)
+    val workStorageAnalyzer = com.nanahoshi.audioplayer.data.WorkStorageAnalyzer(app, db, subtitles, jaChapterSplits) { player.protectedQueueIds() }
     val serviceDiagnostics = com.nanahoshi.audioplayer.data.ServiceDiagnostics(app, credentials, asmr, offlineWhisperModels)
     val whisper = WhisperCenter(
         app, db, credentials, downloads, translator, subtitles, offlineWhisperModels, subtitleTaskRequests, subtitleRecovery,
@@ -207,6 +216,21 @@ class AppGraph(app: Application) {
         tempMedia = tempMedia, onMessage = { messages.value = it },
     )
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val playbackSnapshots = PlaybackSnapshotStore(app)
+
+    init {
+        subtitleScope.launch {
+            subtitleDisplay.desktop.map { it.enabled }.distinctUntilChanged().collect { enabled ->
+                playbackSnapshots.update { it.copy(desktopSubtitleEnabled = enabled) }
+            }
+        }
+        subtitleScope.launch {
+            playbackSnapshots.snapshots.map { it.media }.distinctUntilChanged().drop(1).collectLatest {
+                AudioPlayerWidgetProvider.render(app, it)
+            }
+        }
+    }
+
     private fun activeOffsetKey(): com.nanahoshi.audioplayer.playback.SubtitleOffsetKey? =
         currentSubtitles.state.value.forItem(currentSubtitles.selection.value.queueItemId)?.offsetKey
 

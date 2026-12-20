@@ -6,23 +6,13 @@
 
 - 下载器 [takoyune/asmr.one-downloader](https://github.com/takoyune/asmr.one-downloader)（`main/network.py`、`main/constants.py`、`main/app.py`、`main/ui/search.py`）
 - 聊天插件 [YuzuharaYuka/koishi-plugin-asmrone](https://github.com/YuzuharaYuka/koishi-plugin-asmrone)（`src/services/api.ts`、`src/commands/handler.ts`、`src/common/types.ts`）
-- 2026-09-29 对 `https://api.asmr-200.com` 的只读请求。站点页面上写着它基于 Kikoeru（一个在线听音声的网页壳）。当天站点自己的前端脚本下不下来，所以下面没有从网页包里再挖接口。
+- 2026-09-29 对 `https://api.asmr-200.com` 的只读请求。站点页面上写着它基于 Kikoeru。当天站点自己的前端脚本下不下来，所以下面没有从网页包里再挖接口。
 
 这些接口返回的作品里有大量成人向内容。调用时按自己的使用场合处理。
 
-## 名词对照
-
-后文第一次出现的难词，括号里是人话。文末还有一份同样的清单。
-
-- API（网站给程序用的取数入口，不是给人点的网页）
-- JSON（一种把字段和值写成文本的格式，程序直接读）
-- GET / POST（两种要数据的方式：GET 把条件写在网址上；POST 把条件放在请求正文里）
-- query（网址问号后面的条件，如 `page=1`）
-- CDN（专门发图片、音频文件的机器，和上面那个取目录的 API 不是同一台）
-
 ## 基址和请求头
 
-四个镜像（同一套接口的备用网址，一个打不开就换下一个），下载器按这个顺序试：
+下载器按以下顺序尝试四个镜像：
 
 | 顺序 | 基址 |
 | --- | --- |
@@ -44,7 +34,7 @@ Accept: application/json
 
 插件只固定了 Chrome 130 的 `User-Agent`。读目录接口在实测里带上 `Referer` 和 `Origin` 即可。
 
-下载器在每次成功的 API 请求后再等大约 0.3 秒。遇到 HTTP 429（对方说你要得太勤）就拉长等待再试。参数不合法时返回 400，正文是：
+下载器在每次成功的 API 请求后再等大约 0.3 秒。收到 HTTP 429 时延长等待时间后重试。参数不合法时返回 400，正文是：
 
 ```json
 {
@@ -128,7 +118,7 @@ DLsite 搜索结果合并到 asmr.one 时，仅当本页 asmr.one 搜索未失�
 
 ## 1. 搜索作品
 
-两条路径返回的形状一样。关键词要做 URL 编码（把空格、`$`、中文变成 `%xx` 再放进网址）。
+两条路径返回的形状一样。关键词要做 URL 编码。
 
 ```http
 GET /api/search/{关键词}?order=dl_count&sort=desc&page=1&pageSize=20&subtitle=0&includeTranslationWorks=true
@@ -334,7 +324,7 @@ GET /api/tracks/{数字 id}?v=2
 4. 用 `mediaStreamUrl` 播放。请求带 `Range`，就能从中间开始播。
 5. 封面直接用 `mainCoverUrl` 或 `thumbnailCoverUrl`，它们已经是完整图片地址。
 
-读这三步不需要登录令牌，也不需要 Cookie（浏览器登录后留下的一串身份）。
+读这三步不需要登录令牌，也不需要 Cookie。
 
 ## 还没写进本文的部分
 
@@ -343,16 +333,5 @@ GET /api/tracks/{数字 id}?v=2
 - `includeTranslationWorks` 对结果集的具体影响。
 - `order=随机` 以外，有没有别的排序字段。
 - 站点前端脚本里可能还有接口。2026-09-29 下载 `https://asmr.one/js/app.*.js` 时连接被重置，没有解析。
-
-## 名词解释
-
-- **API**：程序向网站要数据用的入口。人打开的是网页，程序打开的是这里的网址。
-- **JSON**：把「标题、时长、地址」写成一段文本，程序能按字段名取出来。
-- **GET**：条件写在网址里的要数据方式。
-- **POST**：条件放在请求正文里的要数据方式。
-- **query**：网址 `?` 后面那一串条件。
-- **CDN**：专门把音频、图片发给你的机器。它和提供作品目录的那几个 API 网址不是同一个地方。
-- **Range**：告诉对方「我只要文件的第几字节到第几字节」，用来从中间开始播，而不必先下完整首。
-- **Cookie**：浏览器登录后保存的一串身份。本文这条读目录、读音轨的链路不用它。
 
 音频下载从已入库作品发起，或由其播放页在确认听写前置下载时发起。在线作品详情提供播放、预览和入库。下载最多同时 1～5 项，默认 3 项，可在设置中调整；新下载按曲目身份增加独立子目录，避免清洗后同名文件互相覆盖，已有下载路径保持可用。

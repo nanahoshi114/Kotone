@@ -384,6 +384,8 @@ internal fun FolderRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onCache: (() -> Unit)?,
+    onScan: (() -> Unit)? = null,
+    onRepair: (() -> Unit)? = null,
     onRecognize: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -444,7 +446,7 @@ internal fun FolderRow(
             }
         },
         trailingContent = {
-            val hasActions = onCache != null || onRecognize != null || onDelete != null ||
+            val hasActions = onRepair != null || onScan != null || onCache != null || onRecognize != null || onDelete != null ||
                 onHide != null || onUnhide != null || onOpenHiddenAncestor != null
             if (!selecting && hasActions) {
                 Box {
@@ -455,6 +457,14 @@ internal fun FolderRow(
                         if (onCache != null) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.library_download_whole_work)) }, onClick = { menu = false; onCache() })
                         }
+                        if (onScan != null) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_saf_scan)) },
+                            onClick = { menu = false; onScan() },
+                        )
+                        if (onRepair != null) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_saf_tree)) },
+                            onClick = { menu = false; onRepair() },
+                        )
                         if (onRecognize != null) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.library_recognize_work)) }, onClick = { menu = false; onRecognize() })
                         }
@@ -646,6 +656,7 @@ internal fun TrackRow(
     onDeleteDownloaded: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onRepair: (() -> Unit)? = null,
     onBindSubtitle: (() -> Unit)? = null,
     onSplitChapters: (() -> Unit)? = null,
     hiddenStatusLabel: String? = null,
@@ -703,6 +714,10 @@ internal fun TrackRow(
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.library_play_next)) }, onClick = { menu = false; onPlayNext() })
                         DropdownMenuItem(text = { Text(stringResource(R.string.library_add_queue)) }, onClick = { menu = false; onAppend() })
+                        if (onRepair != null) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_saf_track)) },
+                            onClick = { menu = false; onRepair() },
+                        )
                         if (onBindSubtitle != null) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.library_track_bind_subtitle)) }, onClick = { menu = false; onBindSubtitle() })
                         }

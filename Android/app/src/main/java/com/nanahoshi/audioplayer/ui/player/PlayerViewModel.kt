@@ -57,7 +57,7 @@ import com.nanahoshi.audioplayer.data.matchesActiveWhisper
 import com.nanahoshi.audioplayer.data.matchesFailedWhisper
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.japaneseasmr.JaChapter
-import com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver
+import com.nanahoshi.audioplayer.playback.ChapterResolver
 import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.playback.PlayingBiliCollection
 import com.nanahoshi.audioplayer.playback.PlayingBiliVideo
@@ -191,6 +191,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val saving = MutableStateFlow(false)
+    internal val pendingSubtitleSave = SubtitleSaveRequest()
     val savingSubtitles: StateFlow<Boolean> = saving
 
     fun exportSubtitlesToUri(
@@ -306,6 +307,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissDesktopUnlockHint() { display.unlockHintDismissed.value = true }
 
     val playbackTuning = client.playbackTuning
+    fun setChannelBalance(value: Float) = client.setChannelBalance(value)
     fun setLoudnessBoostEnabled(value: Boolean) = client.setLoudnessBoostEnabled(value)
     fun setLoudnessBoostLevelMb(value: Int) = client.setLoudnessBoostLevelMb(value)
     fun setPauseRewindEnabled(value: Boolean) = client.setPauseRewindEnabled(value)
@@ -468,7 +470,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         matches?.takeIf { it.queueItemId == id }?.failed
     }.stateIn(viewModelScope, whisperSharing, null)
 
-    private val chapterResolver = JaChapterResolver(graph.db, graph.japaneseAsmr, app)
+    private val chapterResolver = ChapterResolver(graph.db, graph.japaneseAsmr, app)
     private val chapterUpdates = graph.db.invalidationTracker.createFlow(
         "japaneseasmr_posts",
         "japaneseasmr_media",
@@ -908,6 +910,19 @@ internal sealed interface WhisperPrompt {
         val forceRegenerate: Boolean = false,
         val requestedAt: Long = System.currentTimeMillis(),
     ) : WhisperPrompt
+}
+
+internal data class PendingSubtitleSave(
+    val snapshot: SubtitleExportSnapshot,
+    val format: SubtitleExportFormat,
+    val mode: SubtitleDisplayMode,
+    val includeOffset: Boolean,
+)
+
+internal class SubtitleSaveRequest {
+    var value by mutableStateOf<PendingSubtitleSave?>(null)
+
+    fun consume(): PendingSubtitleSave? = value.also { value = null }
 }
 
 internal fun LoadedSubtitles.exportSnapshot(title: String, durationMs: Long): SubtitleExportSnapshot? {

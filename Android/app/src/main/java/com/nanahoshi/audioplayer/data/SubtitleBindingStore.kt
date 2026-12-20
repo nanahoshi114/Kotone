@@ -9,6 +9,8 @@ import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
 import com.nanahoshi.audioplayer.playback.parseSubtitleDocument
 import com.nanahoshi.audioplayer.playback.GeneratedState
 import com.nanahoshi.audioplayer.playback.generatedState
+import com.nanahoshi.audioplayer.playback.generatedBadgeJobs
+import com.nanahoshi.audioplayer.playback.readGeneratedState
 import com.nanahoshi.audioplayer.playback.boundCues
 import com.nanahoshi.audioplayer.playback.manualSourceKey
 import com.nanahoshi.audioplayer.playback.subtitleQueueRow
@@ -25,7 +27,8 @@ import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleKind
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
-import com.nanahoshi.audioplayer.japaneseasmr.jaIdentity
+import com.nanahoshi.audioplayer.playback.pickSubtitleName
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.nanahoshi.audioplayer.playback.SubtitleSource
 import com.nanahoshi.audioplayer.playback.WorkSubtitleCandidate
 import com.nanahoshi.audioplayer.playback.WorkSubtitleMatcher
@@ -35,7 +38,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -55,7 +57,7 @@ class SubtitleBindingStore(
     private val db: AppDatabase,
     private val subtitles: SubtitleSource,
 ) {
-    val customSubtitleLock = Mutex()
+    val customSubtitleLock = safGrantLock
     private val directory = File(context.filesDir, "custom-subtitles")
     private val grantJournal = File(context.filesDir, "subtitle-grants.journal")
     internal val activeStagingNames = ConcurrentHashMap.newKeySet<String>()
@@ -183,33 +185,80 @@ class SubtitleBindingStore(
 
     internal fun observePartBadges(folderId: Long) = kotlinx.coroutines.flow.combine(
         db.tracks().observeIn(folderId), subtitles.revision,
-        db.invalidationTracker.createFlow("track_subtitles", "whisper_jobs", "subtitle_publications", "library_files"),
-    ) { tracks, _, _ ->
+        db.invalidationTracker.createFlow("track_subtitles", "subtitle_publications", "library_files"),
+        db.whisper().observeDoneSubtitleKeys().distinctUntilChanged(),
+    ) { tracks, _, _, _ ->
         verifiedBadgeIds(tracks.filter { it.source == TrackSource.BILIBILI })
     }
 
-    internal suspend fun verifiedBadgeIds(parts: List<TrackEntity>): Set<Long> =
-        withContext(Dispatchers.IO) {
-            val bindings = parts.chunked(500).flatMap { group ->
-                dao.getForTracks(group.map { it.id })
-            }.associateBy { it.trackId }
-            parts.filter { track ->
-                val row = bindings[track.id]
-                when (row?.kind) {
-                    TrackSubtitleKind.NONE -> false
-                    TrackSubtitleKind.APP_FILE, TrackSubtitleKind.EXTERNAL_URI -> subtitles.boundCues(row).cues.isNotEmpty()
-                    TrackSubtitleKind.LIBRARY_FILE -> row.fileId?.let { db.files().get(it) }
-                        ?.let { localBadge(it) == LibrarySubtitleBadge.VERIFIED } == true
-                    else -> {
-                        val generated = subtitles.generatedState(subtitles.subtitleQueueRow(track))
-                        if (generated is GeneratedState.Ready) return@filter generated.document.displayCues.isNotEmpty()
-                        if (generated == GeneratedState.Corrupt && row == null) return@filter false
-                        (track.bvid != null && track.cid != null &&
-                            readBiliSubtitle(context.filesDir, track.bvid, track.cid)?.let { parseSubtitleDocument(it).isNotEmpty() } == true)
+    private suspend fun badgeBindings(parts: List<TrackEntity>) =
+        parts.map { it.id }.distinct().chunked(500).flatMap { dao.getForTracks(it) }.associateBy { it.trackId }
+
+    private enum class GeneratedBadge { VERIFIED, BLOCKED, FALLBACK }
+
+    private fun generatedBadge(state: GeneratedState?, bound: Boolean): GeneratedBadge = when (state) {
+        is GeneratedState.Ready -> if (state.document.displayCues.isEmpty()) GeneratedBadge.BLOCKED else GeneratedBadge.VERIFIED
+        GeneratedState.Corrupt -> if (bound) GeneratedBadge.FALLBACK else GeneratedBadge.BLOCKED
+        GeneratedState.Missing, null -> GeneratedBadge.FALLBACK
+    }
+
+    internal suspend fun verifiedBadgeIds(
+        parts: List<TrackEntity>,
+        attachments: List<LibraryFileEntity> = emptyList(),
+    ): Set<Long> = withContext(Dispatchers.IO) {
+        val bindings = badgeBindings(parts)
+        val byFolder = attachments.filter { isSubtitleFile(it.name) }.groupBy { it.folderId }
+        val attachmentBadges = mutableMapOf<Long, LibrarySubtitleBadge>()
+        val files = bindings.values.mapNotNull { it.fileId }.distinct().chunked(500)
+            .flatMap { db.files().getByIds(it) }.associateBy { it.id }
+        val jobs = subtitles.generatedBadgeJobs(parts.filter {
+            val kind = bindings[it.id]?.kind
+            kind == null || kind == TrackSubtitleKind.GENERATED
+        })
+        parts.filter { track ->
+            currentCoroutineContext().ensureActive()
+            val row = bindings[track.id]
+            when (row?.kind) {
+                TrackSubtitleKind.NONE -> false
+                TrackSubtitleKind.APP_FILE, TrackSubtitleKind.EXTERNAL_URI -> subtitles.boundCues(row).cues.isNotEmpty()
+                TrackSubtitleKind.LIBRARY_FILE -> files[row.fileId]?.let { localBadge(it) == LibrarySubtitleBadge.VERIFIED } == true
+                else -> {
+                    val generated = try {
+                        jobs[track.id]?.let { subtitles.readGeneratedState(it) }
+                    } catch (_: IOException) {
+                        GeneratedState.Corrupt
+                    } catch (_: SecurityException) {
+                        GeneratedState.Corrupt
+                    }
+                    when (generatedBadge(generated, row != null)) {
+                        GeneratedBadge.VERIFIED -> return@filter true
+                        GeneratedBadge.BLOCKED -> return@filter false
+                        GeneratedBadge.FALLBACK -> Unit
+                    }
+                    if (track.bvid != null && track.cid != null &&
+                        readBiliSubtitle(context.filesDir, track.bvid, track.cid)?.let { parseSubtitleDocument(it).isNotEmpty() } == true
+                    ) return@filter true
+                    // Explicit GENERATED can still use workCues, but not unbound sibling lookup.
+                    if (row != null && track.source !in setOf(TrackSource.ASMR, TrackSource.DLSITE, TrackSource.JAPANESE_ASMR)) {
+                        return@filter false
+                    }
+                    val candidates = byFolder[track.folderId].orEmpty()
+                    val name = pickSubtitleName(track.title, candidates.map { it.name }) ?: return@filter false
+                    candidates.any { file ->
+                        if (file.name != name) return@any false
+                        when (attachmentBadges.getOrPut(file.id) { localBadge(file) }) {
+                            LibrarySubtitleBadge.VERIFIED -> true
+                            // Automatic online work candidates are indicators, never verified manual bindings.
+                            LibrarySubtitleBadge.REMOTE_UNVERIFIED -> file.localUri == null &&
+                                (track.source == TrackSource.ASMR || track.source == TrackSource.DLSITE) &&
+                                resolveLibraryFileSource(file) == track.source
+                            LibrarySubtitleBadge.UNAVAILABLE -> false
+                        }
                     }
                 }
-            }.mapTo(mutableSetOf()) { it.id }
-        }
+            }
+        }.mapTo(mutableSetOf()) { it.id }
+    }
 
     internal enum class LibrarySubtitleBadge { VERIFIED, REMOTE_UNVERIFIED, UNAVAILABLE }
 
@@ -332,55 +381,7 @@ class SubtitleBindingStore(
     suspend fun resolveWorkSubtitleTrackIds(rootFolderId: Long, source: TrackSource?): Set<Long> = withContext(Dispatchers.IO) {
         val catalog = loadWorkSubtitleCatalog(db, rootFolderId) ?: return@withContext emptySet()
         val tracks = catalog.tracks.filter { source == null || it.source == source }
-        val bindings = tracks.map { it.id }.chunked(900).flatMap { dao.getForTracks(it) }.associateBy { it.trackId }
-        val manualFiles = bindings.values.mapNotNull { it.fileId }.distinct().chunked(900)
-            .flatMap { db.files().getByIds(it) }.associateBy { it.id }
-        // 与 SubtitleSource 一致：trackId 为空的历史任务按本地路径、远端地址或 JA 音轨身份归属。
-        val generatedJobs = db.whisper().done().filter {
-            it.fingerprint.isNotBlank() && subtitles.hasGeneratedFile(it.fingerprint)
-        }
-        val generatedTrackIds = generatedJobs.mapNotNull { it.trackId }.toSet()
-        val unattached = generatedJobs.filter { it.trackId == null }
-        val generatedPaths = unattached.mapNotNull { it.localPath?.takeIf { path -> path.isNotBlank() } }.toSet()
-        val generatedUrls = unattached.mapNotNull { it.awaitRemoteUrl?.takeIf { url -> url.isNotBlank() } }.toSet()
-        val jaIdentities = tracks.filter { it.source == TrackSource.JAPANESE_ASMR }
-            .mapNotNull { track -> db.japaneseAsmr().mediaForTrack(track.id)?.let { track.id to jaIdentity(it.postId, it.mediaKey) } }
-            .toMap()
-        val grants = resolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
-        tracks.filterTo(mutableListOf()) { track ->
-            val row = bindings[track.id]
-            when (row?.kind) {
-                TrackSubtitleKind.NONE -> false
-                TrackSubtitleKind.APP_FILE -> row.uri?.let { File(it).isFile } == true
-                TrackSubtitleKind.EXTERNAL_URI -> (row.treeUri ?: row.uri) in grants
-                TrackSubtitleKind.LIBRARY_FILE -> row.fileId?.let { manualFiles[it] }?.let { librarySubtitleReadable(it, catalog.jaFileIds) } == true
-                else -> track.id in generatedTrackIds ||
-                    (track.localUri?.let { it in generatedPaths } == true) ||
-                    (track.remoteUrl?.let { it in generatedUrls } == true) ||
-                    (jaIdentities[track.id]?.let { it in generatedUrls } == true) ||
-                    WorkSubtitleMatcher.automaticCandidates(
-                        catalog.match(track, subtitles.allowsCrossSourceFallback()), track, catalog.folders,
-                    ).isNotEmpty()
-            }
-        }.mapTo(mutableSetOf()) { it.id }
-    }
-
-    /** 字幕文件必须仍能读取：本地文件存在，或至少有可下载的远端来源；不再把失效的本地关联算作可用。 */
-    private fun librarySubtitleReadable(file: LibraryFileEntity, jaFileIds: Set<Long>): Boolean {
-        val local = file.localUri
-        if (!local.isNullOrBlank()) {
-            val readable = when {
-                local.startsWith("/") -> File(local).let { it.isFile && it.canRead() && it.length() > 0 }
-                local.startsWith("file:") -> Uri.parse(local).path?.let { File(it) }?.let { it.isFile && it.canRead() && it.length() > 0 } == true
-                local.startsWith("content:") -> runCatching {
-                    resolver.openInputStream(Uri.parse(local))?.use { it.read() >= 0 } == true
-                }.getOrDefault(false)
-                else -> false
-            }
-            if (readable) return true
-        }
-        if (file.remoteUrl.isBlank()) return false
-        return resolveLibraryFileSource(file, jaFileIds).let { it == TrackSource.ASMR || it == TrackSource.DLSITE }
+        verifiedBadgeIds(tracks, catalog.files)
     }
 
     private suspend fun replace(row: TrackSubtitleBindingEntity) = mutate { commit(listOf(row)) }
@@ -428,7 +429,7 @@ class SubtitleBindingStore(
     }
 
     private suspend fun releaseIfUnused(uri: String) {
-        if (dao.countByUri(uri) != 0 || db.tracks().usesLocalGrant(uri) || db.files().usesLocalGrant(uri)) return
+        if (dao.countByUri(uri) != 0 || db.folders().usesLocalGrant(uri) || db.tracks().usesLocalGrant(uri) || db.files().usesLocalGrant(uri)) return
         if (releasePersistedGrant(uri)) forgetGrant(uri)
     }
 
@@ -441,7 +442,7 @@ class SubtitleBindingStore(
             .toSet()
         val remaining = linkedSetOf<String>()
         for (uri in journal) {
-            if (dao.countByUri(uri) > 0 || db.tracks().usesLocalGrant(uri) || db.files().usesLocalGrant(uri)) {
+            if (dao.countByUri(uri) > 0 || db.folders().usesLocalGrant(uri) || db.tracks().usesLocalGrant(uri) || db.files().usesLocalGrant(uri)) {
                 if (uri in persisted || dao.countByUri(uri) > 0) remaining += uri
             } else if (uri in persisted) {
                 if (!releasePersistedGrant(uri)) remaining += uri
@@ -525,9 +526,11 @@ internal class WorkSubtitleCatalog(
     )
 }
 
-internal suspend fun loadWorkSubtitleCatalog(db: AppDatabase, folderId: Long?): WorkSubtitleCatalog? {
+internal suspend fun loadWorkSubtitleCatalog(
+    db: AppDatabase, folderId: Long?, knownFolders: Map<Long, FolderEntity>? = null,
+): WorkSubtitleCatalog? {
     folderId ?: return null
-    val folders = db.folders().all().associateBy { it.id }
+    val folders = knownFolders ?: db.folders().all().associateBy { it.id }
     val root = nearestSubtitleWorkRoot(folderId, folders)
     val ids = if (root == null) listOf(folderId) else folders.keys.filter {
         nearestSubtitleWorkRoot(it, folders)?.id == root.id

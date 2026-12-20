@@ -1,6 +1,13 @@
 package com.nanahoshi.audioplayer.ui.library
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,13 +112,37 @@ class LibraryFilterSheetAndroidTest {
         compose.onNodeWithContentDescription("关闭").performClick()
 
         compose.onNodeWithContentDescription("筛选，已启用 2 项").assertIsDisplayed()
-        compose.onNodeWithText("来源：B 站").assertIsDisplayed()
-        compose.onNodeWithText("仅看离线").assertIsDisplayed()
+        compose.onNodeWithText("来源：B 站", useUnmergedTree = true).assertIsDisplayed().assertWidthIsAtLeast(24.dp)
+        compose.onNodeWithText("仅看离线", useUnmergedTree = true).assertIsDisplayed().assertWidthIsAtLeast(24.dp)
         compose.onNodeWithText("清除筛选").assertIsDisplayed()
 
         compose.onNodeWithText("来源：B 站").performClick()
         compose.onNodeWithText("来源：B 站").assertDoesNotExist()
         compose.onNodeWithContentDescription("筛选，已启用 1 项").assertIsDisplayed()
+    }
+
+    @Test
+    fun subtitlePillHasMeasuredTextAtLargeFontAndCanBeRemoved() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                MaterialTheme {
+                    var active by remember { mutableStateOf(true) }
+                    if (active) {
+                        LibraryActiveFiltersRow(
+                            isRoot = true, sourceFilter = LibrarySourceFilter.ALL, offlineOnly = false,
+                            withSubtitlesOnly = true, completionFilter = WorkCompletionFilter.ALL,
+                            activeFacet = null, activeFilterCount = 1, onSelectSource = {}, onClearOffline = {},
+                            onClearSubtitlesOnly = { active = false }, onSelectCompletion = {}, onClearFacet = {},
+                            onClearAll = {}, modifier = Modifier.width(360.dp),
+                        )
+                    }
+                }
+            }
+        }
+        // Check Text itself, not the merged 48dp click target or its accessibility label.
+        compose.onNodeWithText("仅看有字幕", useUnmergedTree = true).assertIsDisplayed().assertWidthIsAtLeast(80.dp)
+        compose.onNodeWithText("仅看有字幕").performClick()
+        compose.onNodeWithText("仅看有字幕").assertDoesNotExist()
     }
 
     @Test

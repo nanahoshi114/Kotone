@@ -55,7 +55,9 @@ internal class ProgressCheckpoints(
     private val pending = linkedMapOf<Long, Pending>()
     val hasPending get() = pending.isNotEmpty()
     private var recentId: Long? = null
-    private var activeId: Long? = null
+    @Volatile
+    var activeId: Long? = null
+        private set
     private var lastDuration = 0L
     private var lastSeek: Pair<Long, Long>? = null
 
@@ -148,6 +150,11 @@ internal class ProgressCheckpoints(
 
     private suspend fun writeProgress(write: Pending) {
         val (snapshot, row) = write
+        // A queued checkpoint captured before a SAF repair must not recreate the old key.
+        if (row.source == com.nanahoshi.audioplayer.data.TrackSource.LOCAL && row.trackId != null) {
+            val current = db.tracks().getById(row.trackId)
+            if (current != null && current.localUri != row.localUri) return
+        }
         if (write.save) persist(snapshot, row)
         if (write.recent && snapshot.contentKey.isNotEmpty()) {
             progress.upsertRecent(RecentPlaybackEntity(

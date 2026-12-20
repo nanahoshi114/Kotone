@@ -57,6 +57,10 @@ interface DlsiteOriginalDao {
     @Query("DELETE FROM dlsite_original_works WHERE workno = :workno")
     suspend fun deleteWork(workno: String)
 
+    // Keep the non-null manifest row and play key, but release its physical path.
+    @Query("UPDATE dlsite_original_entries SET localPath = '' WHERE localPath = :path AND trackId = :id")
+    suspend fun clearAudioPath(path: String, id: Long)
+
     @Query("DELETE FROM dlsite_original_entries WHERE workno = :workno")
     suspend fun deleteEntries(workno: String)
 }

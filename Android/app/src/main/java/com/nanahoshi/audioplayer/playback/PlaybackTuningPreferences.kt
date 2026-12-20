@@ -6,14 +6,19 @@ import com.nanahoshi.audioplayer.data.appPreferences
 
 val SEEK_STEP_PRESETS_SECONDS = listOf(5, 10, 15, 30)
 
+internal fun boundedBalance(value: Float): Float =
+    if (value.isNaN() || kotlin.math.abs(value) < 0.02f) 0f else value.coerceIn(-1f, 1f)
+
 data class PlaybackTuning(
     val loudnessBoostEnabled: Boolean = false,
     val loudnessBoostLevelMb: Int = 400,
     val pauseRewindEnabled: Boolean = false,
     val pauseRewindSeconds: Int = 5,
     val seekStepSeconds: Int = 10,
+    val channelBalance: Float = 0f,
 ) {
     internal fun bounded() = copy(
+        channelBalance = boundedBalance(channelBalance),
         loudnessBoostLevelMb = loudnessBoostLevelMb.coerceIn(0, 1200),
         pauseRewindSeconds = pauseRewindSeconds.coerceIn(3, 10),
         seekStepSeconds = seekStepSeconds.takeIf { it in SEEK_STEP_PRESETS_SECONDS } ?: 10,
@@ -29,6 +34,7 @@ class PlaybackTuningPreferences(context: Context) {
             prefs.getBoolean("rewind", pauseRewindEnabled),
             prefs.getInt("seconds", pauseRewindSeconds),
             prefs.getInt("seek_step_seconds", seekStepSeconds),
+            prefs.getFloat("balance", channelBalance),
         ).bounded()
     })
     val state = current.state
@@ -37,6 +43,7 @@ class PlaybackTuningPreferences(context: Context) {
     private fun update(change: PlaybackTuning.() -> PlaybackTuning) {
         val next = current.value.change().bounded()
         prefs.edit().putBoolean("boost", next.loudnessBoostEnabled)
+            .putFloat("balance", next.channelBalance)
             .putInt("gain_mb", next.loudnessBoostLevelMb)
             .putBoolean("rewind", next.pauseRewindEnabled)
             .putInt("seconds", next.pauseRewindSeconds)
@@ -44,6 +51,7 @@ class PlaybackTuningPreferences(context: Context) {
         current.set(next)
     }
 
+    fun setChannelBalance(value: Float) = update { copy(channelBalance = value) }
     fun setLoudnessBoostEnabled(enabled: Boolean) = update { copy(loudnessBoostEnabled = enabled) }
     fun setLoudnessBoostLevelMb(levelMb: Int) = update { copy(loudnessBoostLevelMb = levelMb) }
     fun setPauseRewindEnabled(enabled: Boolean) = update { copy(pauseRewindEnabled = enabled) }

@@ -120,7 +120,7 @@ class Migration26To27AndroidTest {
             for (version in 25..26) {
                 val name = "upgrade-$version.db"
                 Room.databaseBuilder(app, AppDatabase::class.java, name).build().use {
-                    assertEquals(27, it.openHelper.writableDatabase.version)
+                    assertEquals(28, it.openHelper.writableDatabase.version)
                 }
                 SQLiteDatabase.openDatabase(app.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use {
                     if (version == 26) it.removeV27SchemaChanges() else it.removeV26SchemaChanges()
@@ -130,7 +130,7 @@ class Migration26To27AndroidTest {
                 }
                 Room.databaseBuilder(app, AppDatabase::class.java, name).addMigrations(*DB_MIGRATIONS).build().use { db ->
                     val sql = db.openHelper.writableDatabase
-                    assertEquals(27, sql.version)
+                    assertEquals(28, sql.version)
                     assertSchemaMatchesFresh(db, app)
                     assertEquals("kept", db.folders().get(1)?.name)
                     if (version == 26) assertEquals(42L, db.history().workPref("old")?.updatedAtMs)

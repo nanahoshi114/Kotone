@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface FolderDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM folders WHERE treeUri = :uri)")
+    suspend fun usesLocalGrant(uri: String): Boolean
+
     @Query("SELECT * FROM folders WHERE biliBvid = :bvid LIMIT 1")
     suspend fun findBiliVideo(bvid: String): FolderEntity?
 
@@ -75,6 +78,9 @@ interface TrackDao {
 
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
     fun observeAll(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE localUri IS NOT NULL OR coverUri IS NOT NULL")
+    suspend fun storageReferences(): List<TrackEntity>
 
     @Query("SELECT * FROM tracks WHERE folderId IS :folderId ORDER BY addedAt DESC")
     fun observeIn(folderId: Long?): Flow<List<TrackEntity>>

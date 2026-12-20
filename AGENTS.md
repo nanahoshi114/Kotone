@@ -2,9 +2,9 @@
 
 ## 1. 工程范围
 
-- `Android/`：Android 音频播放器（应用名「音频播放器」，包名 `com.nanahoshi.audioplayer`，Jetpack Compose），源码基准 `Android/app/src/main/java/com/nanahoshi/audioplayer/`。
+- `Android/`：Android 音频播放器（应用名「Kotone」，包名 `com.nanahoshi.audioplayer`，Jetpack Compose），源码基准 `Android/app/src/main/java/com/nanahoshi/audioplayer/`。
 - `DesktopDemo/`：Windows 桌面播放器（WPF / .NET 8）。
-- 仓库：<https://github.com/nanahoshi114/AudioPlayer.git>。
+- 仓库：<https://github.com/nanahoshi114/Kotone.git>。
 - 产品行为以代码为准，功能变更须同步更新 [`Android/README.md`](Android/README.md) 及相关文档；本文件只保留稳定约束，不累积调试日志。
 - 新增约束前，先判断能否通过自动化工具（如 Lint、单元测试、编译检查）覆盖；仅无法自动化的项目特有硬性约束才写入本文件。
 
@@ -44,7 +44,7 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 
 ### 3.2 数据库与身份
 
-- `AppDatabase` 当前版本 **27**，`exportSchema = false`；新装按实体建表，升级用显式 `MIGRATION_*`，不支持数据库降级。
+- `AppDatabase` 当前版本 **28**，`exportSchema = false`；新装按实体建表，升级用显式 `MIGRATION_*`，不支持数据库降级。
 - 新增可空列时，迁移 `ALTER TABLE ... ADD COLUMN` 禁设 SQL `DEFAULT`，实体字段禁设 `@ColumnInfo(defaultValue)`。
 - 修改曲目、作品、下载、队列或播放列表时保留曲目身份与字幕关联，禁止通过删除并重建曲目实现文件复用。
 - 作品填充与导入须串行执行、取锁后重判查重，并在同一事务提交目录与曲目，撞唯一索引不留残缺目录。

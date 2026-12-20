@@ -17,7 +17,6 @@ import com.nanahoshi.audioplayer.data.db.TrackSubtitleKind
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.readBiliSubtitle
 import com.nanahoshi.audioplayer.data.biliSubtitleLanguage
-import com.nanahoshi.audioplayer.data.writeBiliSubtitle
 import android.net.Uri
 import android.provider.DocumentsContract
 import kotlinx.coroutines.CancellationException
@@ -129,7 +128,7 @@ internal suspend fun SubtitleSource.bilibiliCues(track: TrackEntity): TrackSubti
                 generatedWriteLock.withLock {
                     val path = if (track.id > 0) db.tracks().getById(track.id)?.localUri else track.localUri
                     if (LocalAudio.hasStoredCopy(context, path)) {
-                        writeBiliSubtitle(context.filesDir, bvid, cid, result.document, result.language)
+                        publishBiliSubtitle(bvid, cid, result.document, result.language)
                     }
                 }
             }
@@ -229,8 +228,12 @@ private suspend fun SubtitleSource.librarySubtitleText(
 
 internal fun SubtitleSource.localCues(track: TrackEntity): TrackSubtitles {
     val uri = track.localUri ?: return TrackSubtitles(emptyList())
+    return localCues(uri, track.title)
+}
+
+internal fun SubtitleSource.localCues(uri: String, title: String): TrackSubtitles {
     val siblings = siblingsOf(uri)
-    val audioName = audioFileName(uri).ifBlank { track.title }
+    val audioName = audioFileName(uri).ifBlank { title }
     val historyName = pickSubtitleName(audioName, siblings.map { it.name })
     val matches = siblings.mapNotNull { candidate ->
         val tier = subtitleNameTier(audioName, candidate.name) ?: return@mapNotNull null
@@ -371,3 +374,14 @@ private fun String.toUri(): Uri = when {
 private class NamedBytes(val name: String, val read: () -> String?)
 
 private const val MAX_SAF_TREE_FOLDERS = 500
+internal inline fun TrackSubtitles.withEmbeddedFallback(
+    bound: Boolean,
+    label: () -> String,
+    read: () -> List<SubtitleCue>,
+): TrackSubtitles {
+    if (bound || cues.isNotEmpty()) return this
+    val timed = read()
+    return if (timed.isEmpty()) this else TrackSubtitles(
+        timed, sourceKind = SubtitleSourceKind.EMBEDDED, sourceLabel = label(),
+    )
+}

@@ -35,6 +35,7 @@ internal val DB_MIGRATIONS: Array<Migration>
         MIGRATION_24_25,
         MIGRATION_25_26,
         MIGRATION_26_27,
+        MIGRATION_27_28,
     )
 
 private fun recoverAsmrQueueCodes(connection: SQLiteConnection) {
@@ -558,5 +559,12 @@ internal val MIGRATION_26_27 = object : Migration(26, 27) {
             CREATE INDEX index_search_history_sourceScope_searchedAtMs
             ON search_history (sourceScope, searchedAtMs)
         """)
+    }
+}
+
+internal val MIGRATION_27_28 = object : Migration(27, 28) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE folders ADD COLUMN treeUri TEXT")
+        connection.execSQL("ALTER TABLE folders ADD COLUMN treeDocumentId TEXT")
     }
 }

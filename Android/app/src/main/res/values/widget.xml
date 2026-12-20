@@ -1,0 +1,10 @@
+<resources>
+    <color name="widget_surface_high">#E2E6F0</color>
+    <color name="widget_on_surface">#171C26</color>
+    <color name="widget_on_variant">#434B5C</color>
+    <color name="widget_primary">#3A4AD0</color>
+    <color name="widget_on_primary">#FFFFFF</color>
+    <dimen name="widget_large_radius">20dp</dimen>
+    <dimen name="widget_title_medium">16sp</dimen>
+    <dimen name="widget_body_small">12sp</dimen>
+</resources>

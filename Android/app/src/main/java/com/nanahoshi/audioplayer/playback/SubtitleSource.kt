@@ -13,6 +13,8 @@ import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BiliSubtitle
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.LocalAudio
+import com.nanahoshi.audioplayer.data.ContentIdentity
+import com.nanahoshi.audioplayer.data.ContentIdentityResolver
 import com.nanahoshi.audioplayer.data.libraryFilePreview
 import com.nanahoshi.audioplayer.data.loadWorkSubtitleCatalog
 import com.nanahoshi.audioplayer.data.jaWorkFileIdentity
@@ -55,7 +57,7 @@ internal object SubtitleTranslationTarget {
     const val OVERLAY = "OVERLAY"
 }
 
-enum class SubtitleSourceKind { NONE, GENERATED, LIBRARY_FILE, EXTERNAL_URI, APP_FILE, BILIBILI, LOCAL_FILE }
+enum class SubtitleSourceKind { NONE, GENERATED, LIBRARY_FILE, EXTERNAL_URI, APP_FILE, BILIBILI, LOCAL_FILE, EMBEDDED }
 
 enum class SubtitleLanguageDeleteResult { DELETED, BUSY, NOT_APPLICABLE, FAILED }
 
@@ -172,7 +174,10 @@ class SubtitleSource(
 
     private suspend fun loadSelection(row: QueuedTrack, includeGenerated: Boolean): LoadedSubtitles = withContext(Dispatchers.IO) {
         try {
-            val trackId = row.trackId?.takeIf { it > 0L }
+            val track = row.trackId?.takeIf { it > 0L }?.let { db.tracks().getById(it) }
+                ?: row.detachedSubtitleTrack { ContentIdentityResolver(context, db).savedTrack(it) }
+                ?: bilibiliRowTrack(row)
+            val trackId = track?.id?.takeIf { it > 0L }
             val binding = trackId?.let { db.trackSubtitles().getForTrack(it) }
             if (binding != null && binding.kind != TrackSubtitleKind.GENERATED) {
                 if (binding.kind == TrackSubtitleKind.NONE) {
@@ -198,8 +203,20 @@ class SubtitleSource(
                     }
                 }
             }
-            val track = trackId?.let { db.tracks().getById(it) } ?: bilibiliRowTrack(row)
-            val attachment = track?.let { cuesFor(it) } ?: TrackSubtitles(emptyList())
+            val preferred = track?.let { cuesFor(it) } ?: TrackSubtitles(emptyList())
+            val path = if (preferred.cues.isEmpty() && binding == null) {
+                track?.localUri ?: row.embeddedPath(context)
+            } else null
+            val sibling = if (preferred.cues.isEmpty() && path != null && track?.source != TrackSource.LOCAL) {
+                runCatching { localCues(path, row.title) }.getOrNull()?.takeIf { it.cues.isNotEmpty() }
+            } else null
+            val library = if (preferred.cues.isEmpty() && sibling == null && path != null &&
+                track?.folderId != null && track.source == TrackSource.LOCAL
+            ) localWorkCuesForSearch(track).takeIf { it.cues.isNotEmpty() } else null
+            val attachment = (library ?: sibling ?: preferred).withEmbeddedFallback(
+                bound = binding != null,
+                label = { context.getString(R.string.player_embedded_lyrics) },
+            ) { EmbeddedTags.load(context, path).cues }
             loadedAttachment(row, attachment.copy(notice = attachment.notice ?: generatedNotice), binding)
         } catch (error: CancellationException) {
             throw error
@@ -336,6 +353,12 @@ class SubtitleSource(
     suspend fun deleteTranslationOverlayChecked(file: File): SubtitleLanguageDeleteResult =
         deleteTranslationOverlayInternal(file, blockWhileActive = true)
 
+    internal fun publishBiliSubtitle(bvid: String, cid: Long, document: String, language: String?): Boolean {
+        val written = com.nanahoshi.audioplayer.data.writeBiliSubtitle(context.filesDir, bvid, cid, document, language)
+        if (written) invalidate()
+        return written
+    }
+
     internal fun invalidate() {
         _revision.update { it + 1 }
     }
@@ -406,7 +429,7 @@ class SubtitleSource(
             if (document != null && expected != null &&
                 (document.cues != expected.sourceCues || document.displayCues != expected.unshiftedCues || document.origin != expected.origin)
             ) return@withLock false
-            if (polishing && expected != null) {
+            if (polishing) {
                 val fromLegacy = overlayBases(row).any { it.name == expected.overlayOutputName }
                 val (current, _) = withOverlay(row, expected.sourceCues, fromLegacy)
                 if (sourceFingerprint(current) != sourceFingerprint(expected.unshiftedCues)) return@withLock false
@@ -515,3 +538,7 @@ class SubtitleSource(
     internal fun expectedOverlayFile(row: QueuedTrack, source: List<SubtitleCue>): File =
         versionedOverlayFile(overlayFile(row), sourceFingerprint(source))
 }
+
+internal suspend fun QueuedTrack.detachedSubtitleTrack(find: suspend (ContentIdentity) -> TrackEntity?): TrackEntity? =
+    if (source == TrackSource.ASMR || source == TrackSource.DLSITE) ContentIdentity.resolve(this)?.let { find(it) }
+    else null

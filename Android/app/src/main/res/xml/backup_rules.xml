@@ -3,4 +3,5 @@
     <exclude domain="database" path="." />
     <exclude domain="sharedpref" path="bili_secret_prefs.xml" />
     <exclude domain="sharedpref" path="bedtime_anchor_prefs.xml" />
+    <exclude domain="sharedpref" path="playback_snapshot.xml" />
 </full-backup-content>

@@ -316,7 +316,8 @@ private fun parseTimedBlocks(text: String): List<SubtitleCue> {
     return cues.sortedBy { it.startMs }
 }
 
-private fun parseLrc(text: String): List<SubtitleCue> {
+private fun parseLrc(text: String, embedded: Boolean = false): List<SubtitleCue> {
+    var remainingText = 262144
     val stamped = mutableListOf<Pair<Long, String>>()
     for (line in text.replace("\r\n", "\n").lines()) {
         val marks = LRC_STAMP.findAll(line).toList()
@@ -326,6 +327,11 @@ private fun parseLrc(text: String): List<SubtitleCue> {
         for (mark in marks) {
             val minute = mark.groupValues[1].toLongOrNull() ?: continue
             val second = mark.groupValues[2].toLongOrNull() ?: continue
+            if (embedded) {
+                if (second > 59 || minute > 999999) continue
+                remainingText -= spoken.length
+                if (remainingText < 0 || stamped.size >= 8192) return emptyList()
+            }
             val fraction = fractionMillis(mark.groupValues[3])
             stamped += (minute * 60_000L + second * 1000L + fraction) to spoken
         }
@@ -355,5 +361,47 @@ private fun fractionMillis(raw: String): Long {
         1 -> value * 100
         2 -> value * 10
         else -> value
+    }
+}
+
+internal fun embeddedLyrics(text: String): List<SubtitleCue> =
+    parseLrc(text.trim('\u0000', '\uFEFF').replace('\r', '\n'), embedded = true).filter { it.startMs >= 0 && it.endMs > it.startMs }
+
+internal fun id3Lyrics(bytes: ByteArray, synced: Boolean): List<SubtitleCue> {
+    if (bytes.size < (if (synced) 7 else 5)) return emptyList()
+    val charset = when (bytes[0].toInt()) {
+        0 -> Charsets.ISO_8859_1
+        1 -> Charsets.UTF_16
+        2 -> Charsets.UTF_16BE
+        3 -> Charsets.UTF_8
+        else -> return emptyList()
+    }
+    val width = if (charset == Charsets.UTF_16 || charset == Charsets.UTF_16BE) 2 else 1
+    var pos = if (synced) 6 else 4
+    fun field(): String? {
+        val start = pos
+        while (pos + width <= bytes.size) {
+            pos += width
+            if (bytes[pos - width].toInt() == 0 && bytes[pos - 1].toInt() == 0) {
+                return String(bytes, start, pos - width - start, charset)
+            }
+        }
+        return null
+    }
+    field() ?: return emptyList() // content descriptor
+    if (!synced) return embeddedLyrics(String(bytes, pos, bytes.size - pos, charset))
+    if (bytes[4].toInt() != 2) return emptyList() // MPEG frame counts aren't milliseconds
+    val lines = sortedMapOf<Long, StringBuilder>()
+    val data = java.nio.ByteBuffer.wrap(bytes)
+    while (pos < bytes.size && lines.size < 8192) {
+        val text = field() ?: return emptyList()
+        if (bytes.size - pos < 4) return emptyList()
+        val time = data.getInt(pos).toLong() and 0xffffffffL
+        pos += 4
+        if (text.isNotBlank()) lines.getOrPut(time) { StringBuilder() }.append(text)
+    }
+    val entries = lines.entries.toList()
+    return entries.mapIndexed { index, line ->
+        SubtitleCue(line.key, entries.getOrNull(index + 1)?.key ?: Long.MAX_VALUE, line.value.toString().trim())
     }
 }

@@ -59,7 +59,7 @@ class AppUpdateTest {
         )
         assertEquals("android-1.3", parsed.tag)
         assertEquals("1.3", parsed.versionName)
-        assertEquals("https://github.com/nanahoshi114/AudioPlayer/releases/tag/android-1.3", parsed.pageUrl)
+        assertEquals("https://github.com/nanahoshi114/Kotone/releases/tag/android-1.3", parsed.pageUrl)
 
         val vPrefixed = parseAndroidRelease(releases(release(tag = "android-v1.4", name = "Audio Player")))
         assertEquals("v1.4", vPrefixed.versionName)

@@ -114,11 +114,12 @@ fun LibraryWorkScreen(
     val loaded by viewModel.workListing.collectAsStateWithLifecycle()
     val workMissing by viewModel.workMissing.collectAsStateWithLifecycle()
     val request = location?.request
-    val listing = loaded?.takeIf { it.request === request }?.listing
-    val folders = listing?.folders.orEmpty()
     val showSubtitleFiles by viewModel.showSubtitleFiles.collectAsStateWithLifecycle()
     val offlineOnly by viewModel.offlineOnly.collectAsStateWithLifecycle()
     val withSubtitlesOnly by viewModel.withSubtitlesOnly.collectAsStateWithLifecycle()
+    val result = loaded?.takeIf { it.isCurrent(request, offlineOnly, withSubtitlesOnly) }
+    val listing = result?.listing
+    val folders = listing?.folders.orEmpty()
     val listedEntries = listing?.entries.orEmpty()
     val entries = if (showSubtitleFiles) listedEntries else listedEntries.filterNot {
         it is LibraryEntry.File && isSubtitleFile(it.file.name)
@@ -178,7 +179,6 @@ fun LibraryWorkScreen(
     }
     val openTree = rememberLauncherForActivityResult(OpenPersistableTree()) { uri ->
         if (uri != null) {
-            persistRead(context, uri)
             viewModel.recognizeIntoWork(folderId, uri)
         }
     }
@@ -222,7 +222,10 @@ fun LibraryWorkScreen(
         ImmersiveWorkScaffold(
             listState = viewModel.workListState(request?.folderId),
             pageState = pageState,
-            loading = listing == null || (busy && folders.isEmpty() && entries.isEmpty()),
+            loading = result == null || (busy && listing != null && folders.isEmpty() && entries.isEmpty()),
+            loadingMessage = if (result == null && (offlineOnly || withSubtitlesOnly)) {
+                stringResource(R.string.library_filter_loading)
+            } else null,
             selectionBar = if (selecting) {
                 {
                     SelectionTopBar(
@@ -464,7 +467,13 @@ fun LibraryWorkScreen(
         ) {
             if (folders.isEmpty() && entries.isEmpty()) {
                 item(key = "empty") {
-                    if (offlineOnly || withSubtitlesOnly) {
+                    if (listing == null) {
+                        EmptyState(
+                            title = stringResource(R.string.library_filter_failed),
+                            actionLabel = stringResource(R.string.common_retry),
+                            onAction = viewModel::retryFilter,
+                        )
+                    } else if (offlineOnly || withSubtitlesOnly) {
                         EmptyState(
                             title = stringResource(R.string.library_empty_filter_title),
                             message = stringResource(R.string.library_empty_filter_message),

@@ -173,6 +173,7 @@ internal class QueueMutationCoordinator(
     val sleepSignals = SleepSignals()
     var sleep: SleepTimerCoordinator? = null
     val stereo = StereoChannelAudioProcessor()
+    fun applyBalance(tuning: PlaybackTuning) { stereo.balance = tuning.channelBalance }
     val channelMode = MutableStateFlow(ChannelMode.NORMAL)
     val repeat = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val speed = MutableStateFlow(1f)
@@ -274,6 +275,40 @@ internal class QueueMutationCoordinator(
         return SuspendedQueueSnapshot(
             rows.getOrNull(saved.index)?.queueItemId ?: -1, saved.index, saved.positionMs, false, repeat,
         )
+    }
+
+    suspend fun refreshBindings(player: Player, ids: Set<Long>) {
+        withRevalidatedQueue { media, rows ->
+            if (rows.none { it.trackId in ids }) return@withRevalidatedQueue
+            invalidateUndo()
+            checkpoints.refresh(rows)
+            if (ownership.suspended == null && player.mediaItemCount > 0) {
+                applyFull(player, media, selection(player, rows).forBindingRefresh(ownership))
+            }
+        }
+    }
+
+    var widgetControl: (suspend (WidgetAction, Long) -> Unit)? = null
+
+    suspend fun restoreThenPlay(generation: Long, action: WidgetAction, livePlayer: () -> Player?) = locked {
+        val player = livePlayer() ?: return@locked
+        if (player.currentMediaItem == null || !ownership.acceptsWidget(generation, action)) return@locked
+        controlChanged()
+        when (action) {
+            WidgetAction.OPEN -> return@locked
+            WidgetAction.PREVIOUS -> player.seekToPrevious()
+            WidgetAction.NEXT -> player.seekToNext()
+            WidgetAction.TOGGLE -> {
+                if (widgetToggle(player.playbackState, player.playWhenReady) == PlaybackToggle.PAUSE) {
+                    player.pause()
+                    return@locked
+                }
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                checkpoints.explicitPlay()
+                player.play()
+            }
+        }
     }
 
     suspend fun coldRestore(player: Player, generation: Long) {
@@ -742,3 +777,13 @@ internal fun nextRepeatMode(mode: Int) = when (mode) {
 }
 
 internal fun clampPlaybackSpeed(speed: Float) = if (speed.isFinite()) speed.coerceIn(.75f, 2f) else 1f
+
+internal fun QueueOwnership.acceptsWidget(generation: Long, action: WidgetAction): Boolean =
+    canRestore(generation) ||
+        (generation == queueGeneration && trialOwnershipToken != null && action == WidgetAction.TOGGLE)
+
+internal fun SuspendedQueueSnapshot.forBindingRefresh(owner: QueueOwnership) =
+    copy(repeatMode = owner.repeatFor(queueItemId, repeatMode, singleNext = false))
+
+internal fun widgetToggle(state: Int, ready: Boolean) =
+    playbackToggle(if (state == Player.STATE_ENDED) PlaybackPhase.Ended else PlaybackPhase.Paused, ready)

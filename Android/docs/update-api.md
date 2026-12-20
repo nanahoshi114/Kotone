@@ -7,10 +7,10 @@
 只有用户点击「检查更新」才调用 `AppUpdateClient.latest()`：
 
 ```http
-GET https://api.github.com/repos/nanahoshi114/AudioPlayer/releases?per_page=100
+GET https://api.github.com/repos/nanahoshi114/Kotone/releases?per_page=100
 Accept: application/vnd.github+json
 X-GitHub-Api-Version: 2026-03-10
-User-Agent: AudioPlayer-Android-UpdateCheck
+User-Agent: Kotone-Android-UpdateCheck
 ```
 
 使用独立匿名 OkHttp 客户端，不读取应用内任何账号凭证，不带 Cookie／Authorization；连接超时 10 秒、读取超时 15 秒、整次请求 20 秒。不跟随 HTTP 重定向，防止版本请求被导向附件；退出页面取消正在进行的请求。
@@ -34,7 +34,7 @@ Android 发布使用 `android-X.Y`，例如 `android-1.3`。桌面端使用自�
 
 ## 浏览器跳转
 
-「在浏览器打开发布页」始终可用。检查成功后打开固定仓库的 `releases/tag/{tag}`，标签按路径段编码；未检查或检查失败时打开 `https://github.com/nanahoshi114/AudioPlayer/releases`。
+「在浏览器打开发布页」始终可用。检查成功后打开固定仓库的 `releases/tag/{tag}`，标签按路径段编码；未检查或检查失败时打开 `https://github.com/nanahoshi114/Kotone/releases`。
 
 先用 PackageManager 查询支持普通 HTTPS 页面的浏览器，再将发布页交给默认浏览器；没有默认选择时展示浏览器选择器。`https://browser.invalid/` 仅是本地 Intent 查询所用的保留域名，不发起网络连接。Manifest 的 HTTPS `<queries>` 用于 Android 包可见性，不新增下载或安装权限。没有浏览器时显示提示。
 

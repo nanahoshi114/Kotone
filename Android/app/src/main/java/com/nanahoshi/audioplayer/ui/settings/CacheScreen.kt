@@ -40,6 +40,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.data.CleanupAction
+import com.nanahoshi.audioplayer.data.CleanupCopy
 import com.nanahoshi.audioplayer.data.CACHE_LIMIT_OPTIONS
 import com.nanahoshi.audioplayer.data.WorkStorageItem
 import com.nanahoshi.audioplayer.data.WorkStorageSummary
@@ -140,12 +142,45 @@ internal fun CacheSettingsBody(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
         )
-        WorkStorageReadOnlySection(
+        WorkStorageSection(
             summary = viewModel.workStorage,
             failed = viewModel.workStorageFailed,
             onRetry = viewModel::refresh,
             onOpenWorkFolder = onOpenWorkFolder,
         )
+        viewModel.workStorage?.takeUnless { viewModel.workStorageFailed }?.let { summary ->
+            for (action in CleanupAction.entries) {
+                val copies = summary.cleanup.filter { it.action == action }
+                if (copies.isEmpty()) continue
+                val risk = action != CleanupAction.PURGE_AUDIO_COPIES
+                val label = stringResource(if (risk) R.string.storage_archive_action else R.string.storage_purge_action)
+                var confirm by remember(summary, action) { mutableStateOf(false) }
+                AppOutlinedButton(
+                    text = label, destructive = risk, enabled = !viewModel.purging,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    onClick = { confirm = true },
+                )
+                if (confirm) androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirm = false },
+                    title = { Text(label) },
+                    text = {
+                        Text(stringResource(
+                            if (risk) R.string.storage_archive_warning else R.string.storage_purge_warning,
+                            copies.size, formatCacheBytes(copies.sumOf { it.size }),
+                        ))
+                    },
+                    confirmButton = {
+                        AppPrimaryButton(text = stringResource(R.string.common_confirm), destructive = true, onClick = {
+                            confirm = false
+                            viewModel.purge(action, copies)
+                        })
+                    },
+                    dismissButton = {
+                        AppTextButton(text = stringResource(R.string.common_cancel), onClick = { confirm = false })
+                    },
+                )
+            }
+        }
     }
     if (picking) {
         SettingsRadioDialog(
@@ -165,7 +200,7 @@ internal fun CacheSettingsBody(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WorkStorageReadOnlySection(
+private fun WorkStorageSection(
     summary: WorkStorageSummary?,
     failed: Boolean,
     onRetry: () -> Unit,
@@ -406,6 +441,28 @@ class CacheViewModel(app: Application) : AndroidViewModel(app) {
         tempMediaUsedBytes = temp
         workStorage = works
         workStorageFailed = works == null
+    }
+
+    var purging by mutableStateOf(false)
+        private set
+
+    internal fun purge(action: CleanupAction, copies: List<CleanupCopy>) {
+        if (purging) return
+        purging = true
+        viewModelScope.launch {
+            try {
+                val ids = graph.workStorageAnalyzer.purge(action, copies)
+                graph.player.refreshBindings(ids)
+                graph.show(R.string.storage_purge_result, ids.size, copies.size - ids.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                graph.show(R.string.storage_purge_failed)
+            } finally {
+                purging = false
+                refresh()
+            }
+        }
     }
 
     fun refresh() {

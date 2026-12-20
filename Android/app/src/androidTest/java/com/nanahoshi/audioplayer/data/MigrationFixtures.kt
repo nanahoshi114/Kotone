@@ -3,7 +3,7 @@ package com.nanahoshi.audioplayer.data
 import android.database.sqlite.SQLiteDatabase
 
 /**
- * 把当前 v27 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
+ * 把当前 v28 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
  *
  * Android API 24–33 的 SQLite 不支持 `ALTER TABLE ... DROP COLUMN`（需要 3.35+），
  * 因此这里用「新建旧表 → 复制共有列 → 删除新表 → 改名」的方式逆向重建，
@@ -147,7 +147,23 @@ private fun SQLiteDatabase.rebuild(
     indexes.forEach { execSQL(it) }
 }
 
+internal fun SQLiteDatabase.removeV28SchemaChanges() {
+    val columns = linkedMapOf(
+        "id" to "INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL",
+        "parentId" to "INTEGER", "name" to "TEXT NOT NULL", "position" to "INTEGER NOT NULL",
+        "addedAt" to "INTEGER NOT NULL DEFAULT 0", "asmrWorkId" to "INTEGER",
+        "asmrSourceId" to "TEXT", "coverUri" to "TEXT", "workMeta" to "TEXT",
+        "contentSource" to "TEXT", "biliBvid" to "TEXT",
+    )
+    rebuild("folders", columns, columns.keys.toList(), listOf(
+        "CREATE INDEX index_folders_parentId ON folders(parentId)",
+        "CREATE UNIQUE INDEX index_folders_asmrSourceId ON folders(asmrSourceId)",
+        "CREATE UNIQUE INDEX index_folders_biliBvid ON folders(biliBvid)",
+    ), listOf("FOREIGN KEY(parentId) REFERENCES folders(id) ON DELETE CASCADE"))
+}
+
 internal fun SQLiteDatabase.removeV27SchemaChanges() {
+    removeV28SchemaChanges()
     listOf("user_bookmarks", "system_collections", "hidden_work_entries", "search_history").forEach {
         execSQL("DROP TABLE $it")
     }

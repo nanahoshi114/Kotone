@@ -15,6 +15,7 @@ import com.nanahoshi.audioplayer.text.UserFacingException
 import androidx.room.withTransaction
 import com.nanahoshi.audioplayer.data.entryWorkKey
 import com.nanahoshi.audioplayer.data.HiddenEntries
+import com.nanahoshi.audioplayer.data.refreshRepaired
 import com.nanahoshi.audioplayer.data.WorkEntryKind
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.runningFold
@@ -59,6 +60,9 @@ import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
+import com.nanahoshi.audioplayer.data.repairLocal
+import com.nanahoshi.audioplayer.data.rescan
+import com.nanahoshi.audioplayer.data.BindingConflict
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver
 import com.nanahoshi.audioplayer.playback.SubtitleCandidateEntry
@@ -74,6 +78,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -84,6 +91,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -120,6 +129,20 @@ private data class ListeningState(
 private data class ListeningMatch(
     val root: FolderEntity, val track: TrackEntity, val progress: ListeningProgressEntity,
 )
+
+internal class MetadataPrefetch(private val scope: CoroutineScope) {
+    private val scheduled = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    fun enqueue(folderId: Long, fetch: suspend () -> Unit) {
+        if (!scheduled.add(folderId)) return
+        scope.launch { permits.withPermit { fetch() } }
+            .invokeOnCompletion { scheduled.remove(folderId) }
+    }
+
+    private companion object {
+        val permits = Semaphore(3)
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
@@ -423,25 +446,37 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val extras = libraryFilterFlags(offlineOnly, withSubtitlesOnly)
 
-    internal val workListing = combine(
-        workLocation.map { it?.request }.distinctUntilChanged(),
-        showSubtitleFiles,
-    ) { request, showSubtitles -> request to showSubtitles }
-        .flatMapLatest { (request, showSubtitles) ->
-            if (request == null) emptyFlow()
-            else graph.library.observeFolderListing(
-                folderId = request.folderId,
-                sort = LibrarySort.NAME,
-                source = request.source,
-                showSubtitleFiles = showSubtitles,
-                hidden = showHiddenEntries.flatMapLatest { show ->
-                    if (show) flowOf(HiddenEntries()) else hiddenWorkEntries
-                },
-                subtitleTrackIds = graph.observeWorkSubtitleTrackIds(request.folderId, request.source),
-            ).combine(extras.flatMapLatest { (offline, subtitles) ->
-                graph.libraryMatches(appContext, offline, subtitles, request.source)
-            }) { list, matches -> LoadedWorkFolder(request, matches.apply(list)) }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    private val filterRetry = MutableStateFlow(0)
+    fun retryFilter() { filterRetry.value++ }
+
+    private fun filterMatches(offline: Boolean, subtitles: Boolean, scope: MatchScope) =
+        graph.library.libraryMatches(
+            graph.subtitleBindings, graph.subtitles.revision, offline, subtitles, scope,
+            if (scope.rootId == null) flowOf(false) else showHiddenEntries,
+        )
+
+    internal val workListing = filteredWorkListings(
+        requests = workLocation.map { it?.request }.distinctUntilChanged(),
+        flags = extras,
+        retry = filterRetry,
+        folder = { request, subtitles ->
+            showSubtitleFiles.flatMapLatest { show ->
+                graph.library.observeFolderListing(
+                    folderId = request.folderId,
+                    sort = LibrarySort.NAME,
+                    source = request.source,
+                    showSubtitleFiles = show,
+                    hidden = showHiddenEntries.flatMapLatest { visible ->
+                        if (visible) flowOf(HiddenEntries()) else hiddenWorkEntries
+                    },
+                    // Matching already sets the badge. Do not run a second candidate scan.
+                    subtitleTrackIds = if (subtitles) flowOf(emptySet())
+                    else graph.observeWorkSubtitleTrackIds(request.folderId, request.source),
+                )
+            }
+        },
+        matches = ::filterMatches,
+    ).flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), null)
 
     private val chapterResolver = JaChapterResolver(graph.db, context = appContext)
     private val splitCatalogUpdates = graph.db.invalidationTracker.createFlow(
@@ -489,7 +524,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private var openJob: Job? = null
     private var sourceCheckJob: Job? = null
     private var openGeneration = 0
-    internal val listing = combine(
+    private val unfilteredListing = combine(
         currentFolderId,
         sourceFilter,
         searchQuery,
@@ -497,8 +532,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         workFileSource,
     ) { folderId, filter, query, sortMode, workSource ->
         LibraryRequest(libraryListKey(folderId, filter, query), query.trim(), sortMode, workSource)
-    }.combine(extras) { request, (offline, subtitles) ->
-        request.copy(listKey = request.listKey.copy(offlineOnly = offline, withSubtitlesOnly = subtitles))
     }.flatMapLatest { request ->
         val (folderId, filter, isSearching) = request.listKey
         val base = when {
@@ -539,11 +572,41 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 else -> list.project(request.sort, index, states, selected, status)
             }
-        }.combine(graph.libraryMatches(appContext, request.listKey.offlineOnly,
-            request.listKey.withSubtitlesOnly, request.workSource)) { list, matches ->
-            LoadedLibraryListing(request.listKey, matches.apply(list))
-        }.flowOn(Dispatchers.IO)
+        }.map { request to it }.flowOn(Dispatchers.IO)
     }
+
+    internal val listing = combine(workFileSource, extras, filterRetry) { source, flags, _ -> source to flags }
+        .flatMapLatest { (source, flags) ->
+            val (offline, subtitles) = flags
+            val matches = filterMatches(offline, subtitles, MatchScope(null, source))
+            unfilteredListing.combine(matches) { (request, list), result ->
+                if (request.workSource != source) return@combine null
+                val key = request.listKey.copy(offlineOnly = offline, withSubtitlesOnly = subtitles)
+                LoadedLibraryListing(key, result?.apply(list))
+            }.flowOn(Dispatchers.IO).onStart { emit(null) }
+        }.onEach { current ->
+            if (current != null && searchQuery.value.isBlank() && activeFacet.value == null &&
+                completionFilter.value == WorkCompletionFilter.ALL) {
+                current.prefetchMissingMeta(metadata.value.facts) { folder ->
+                    if (searchQuery.value.isBlank()) prefetchMetadata(folder.id)
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), null)
+
+    private val metadataPrefetch = MetadataPrefetch(viewModelScope)
+
+    private fun prefetchMetadata(folderId: Long) {
+        metadataPrefetch.enqueue(folderId) {
+            try {
+                graph.library.ensureWorkMeta(folderId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Optional. Importer owns retry timing; file discovery never awaits this job.
+            }
+        }
+    }
+
     val biliAuthors = graph.library.observeTracks().map { tracks ->
         tracks.filter { it.source == TrackSource.BILIBILI && it.folderId != null }
             .associate { it.folderId!! to it.artist.orEmpty() }
@@ -594,24 +657,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 if (folder == null || folder.id != id) return@collect
                 val inside = folder.asmrSourceId != null || folder.asmrWorkId != null
                 if (!inside) clearWorkSource()
-            }
-        }
-        viewModelScope.launch {
-            val listings = workLocation.map { it == null }.distinctUntilChanged()
-                .flatMapLatest { ordinary -> if (ordinary) listing else emptyFlow() }
-            listings.collect { current ->
-                if (searchQuery.value.isNotBlank() || activeFacet.value != null || completionFilter.value != WorkCompletionFilter.ALL) return@collect
-                current.prefetchMissingMeta(metadata.value.facts) { folder ->
-                    viewModelScope.launch {
-                        try {
-                            if (searchQuery.value.isBlank()) graph.library.ensureWorkMeta(folder.id)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            // The importer owns retry timing.
-                        }
-                    }
-                }
             }
         }
     }
@@ -755,16 +800,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             workFileSource.value = null
             workSources.value = emptyList()
         }
+        if (work) prefetchMetadata(folder.id)
         openJob = viewModelScope.launch {
             if (work) busyCounter.begin()
             try {
-                try {
-                    graph.library.ensureWorkMeta(folder.id)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Metadata is optional; file discovery must still run.
-                }
                 if (work && graph.library.ensureWorkFiles(folder.id) == WorkFill.EMPTY) {
                     graph.show(R.string.library_work_files_not_found)
                 }
@@ -931,10 +970,42 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun repairAction(action: suspend () -> Unit) = launch {
+        try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SecurityException) {
+            graph.show(R.string.library_saf_permission)
+        } catch (_: BindingConflict) {
+            graph.show(R.string.library_saf_conflict)
+        } catch (_: Exception) {
+            graph.show(R.string.library_saf_error)
+        }
+    }
+
+    fun repairTrack(id: Long, uri: Uri) = repairAction {
+        graph.library.repairLocal(id, uri)
+        graph.player.refreshBindings(setOf(id))
+        graph.show(R.string.library_saf_repaired)
+    }
+
+    internal val scanReport = MutableStateFlow<com.nanahoshi.audioplayer.data.ScanResult?>(null)
+
+    fun scanFolder(id: Long, uri: Uri? = null) = repairAction {
+        scanReport.value = null
+        val result = graph.library.rescan(id, uri)
+        scanReport.value = result.refreshRepaired(graph.player::refreshBindings)
+    }
+
     fun importFolder(uri: Uri, keepStructure: Boolean) = launch {
-        val count = graph.library.importTree(uri, currentFolderId.value, keepStructure)
-        if (count == 0) graph.show(R.string.library_folder_no_audio)
-        else graph.show(R.string.library_imported_count, count)
+        val result = graph.library.importTreeResult(uri, currentFolderId.value, keepStructure)
+            .refreshRepaired(graph.player::refreshBindings)
+        when {
+            result.repaired.isNotEmpty() || result.missing.isNotEmpty() || result.unchanged > 0 -> scanReport.value = result
+            result.added == 0 -> graph.show(R.string.library_folder_no_audio)
+            else -> graph.show(R.string.library_imported_count, result.added)
+        }
     }
 
     fun recognizeFolder(folderId: Long, input: String) = launch {
@@ -1207,8 +1278,18 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             return@launch
         }
         val selected = if (withSubtitlesOnly.value) {
-            val matches = graph.libraryMatches(appContext, false, true, workFileSource.value).first()
-            plan.tracks.filter { matches.accepts(it.id) }
+            val source = workFileSource.value
+            withContext(Dispatchers.IO) {
+                val tracks = plan.tracks.filter { source == null || it.source == source }
+                val files = buildList {
+                    if (tracks.any { it.folderId == null }) addAll(graph.db.files().listIn(null))
+                    tracks.mapNotNull { it.folderId }.distinct().chunked(500).forEach {
+                        addAll(graph.db.files().inFolders(it))
+                    }
+                }
+                val ids = graph.subtitleBindings.verifiedBadgeIds(tracks, files)
+                tracks.filter { it.id in ids }
+            }
         } else plan.tracks
         if (selected.isEmpty()) {
             graph.show(R.string.library_no_audio_to_add)
@@ -1396,7 +1477,7 @@ internal inline fun LoadedLibraryListing.prefetchMissingMeta(fetch: (FolderEntit
     prefetchMissingMeta(null, fetch)
 
 internal inline fun LoadedLibraryListing.prefetchMissingMeta(facts: Map<Long, WorkFacts>?, fetch: (FolderEntity) -> Unit) {
-    if (key.isSearching) return
+    if (key.isSearching || listing == null) return
     for (folder in listing.folders) {
         if (folder.asmrSourceId == null) continue
         val existing = if (facts == null) WorkFacts.fromJson(folder.workMeta) else facts[folder.id]

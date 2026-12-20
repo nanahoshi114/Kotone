@@ -7,13 +7,25 @@ import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 enum class ChannelMode { NORMAL, SWAP_LR, MONO_MIX }
 enum class ChannelStatus { ACTIVE, BYPASSED }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class StereoChannelAudioProcessor : BaseAudioProcessor() {
-    @Volatile var mode = ChannelMode.NORMAL
+    private data class Config(val mode: ChannelMode, val balance: Float)
+    @Volatile private var config = Config(ChannelMode.NORMAL, 0f)
+    var mode: ChannelMode
+        get() = config.mode
+        @Synchronized set(value) { config = config.copy(mode = value) }
+    var balance: Float
+        get() = config.balance
+        @Synchronized set(value) {
+            config = config.copy(balance = if (value.isNaN()) 0f else value.coerceIn(-1f, 1f))
+        }
+
+    private var active = false
     private val current = MutableStateFlow(ChannelStatus.BYPASSED)
     val status = current.asStateFlow()
     private val frame = ByteArray(4)
@@ -21,30 +33,35 @@ class StereoChannelAudioProcessor : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val supported = inputAudioFormat.channelCount == 2 && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
-        current.value = if (supported) ChannelStatus.ACTIVE else ChannelStatus.BYPASSED
+        // BaseAudioProcessor stages this result and promotes it to outputAudioFormat on flush.
         return if (supported) inputAudioFormat else AudioFormat.NOT_SET
     }
 
-    internal fun bypass() {
-        current.value = ChannelStatus.BYPASSED
+    internal fun reportSinkBypass() { current.value = ChannelStatus.BYPASSED }
+
+    override fun onFlush(streamMetadata: androidx.media3.common.audio.AudioProcessor.StreamMetadata) {
+        active = outputAudioFormat != AudioFormat.NOT_SET
         buffered = 0
+        current.value = if (active) ChannelStatus.ACTIVE else ChannelStatus.BYPASSED
     }
 
-    override fun onFlush(streamMetadata: androidx.media3.common.audio.AudioProcessor.StreamMetadata) { buffered = 0 }
-    override fun onReset() = bypass()
+    override fun onReset() {
+        active = false
+        buffered = 0
+        reportSinkBypass()
+    }
+
     override fun onQueueEndOfStream() { buffered = 0 }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
-        if (!isActive) {
+        val (selected, b) = config
+        if (!active || (selected == ChannelMode.NORMAL && b == 0f && buffered == 0 && inputBuffer.remaining() % 4 == 0)) {
             replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
             return
         }
-        val selected = mode
-        if (selected == ChannelMode.NORMAL && buffered == 0 && inputBuffer.remaining() % 4 == 0) {
-            replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
-            return
-        }
+        val leftGain = if (b > 0f) 1f - b else 1f
+        val rightGain = if (b < 0f) 1f + b else 1f
         val output = replaceOutputBuffer((buffered + inputBuffer.remaining()) / 4 * 4)
         while (inputBuffer.hasRemaining()) {
             val count = minOf(4 - buffered, inputBuffer.remaining())
@@ -52,17 +69,27 @@ class StereoChannelAudioProcessor : BaseAudioProcessor() {
             buffered += count
             if (buffered < 4) break
             buffered = 0
+            val left = (frame[0].toInt() and 255) or (frame[1].toInt() shl 8)
+            val right = (frame[2].toInt() and 255) or (frame[3].toInt() shl 8)
             when (selected) {
-                ChannelMode.NORMAL -> output.put(frame)
-                ChannelMode.SWAP_LR -> output.put(frame, 2, 2).put(frame, 0, 2)
+                ChannelMode.NORMAL -> output.writeStereo(left, right, leftGain, rightGain)
+                ChannelMode.SWAP_LR -> output.writeStereo(right, left, leftGain, rightGain)
                 ChannelMode.MONO_MIX -> {
-                    val left = (frame[0].toInt() and 255) or (frame[1].toInt() shl 8)
-                    val right = (frame[2].toInt() and 255) or (frame[3].toInt() shl 8)
-                    val mono = ((left + right) / 2).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                    repeat(2) { output.put(mono.toByte()).put((mono shr 8).toByte()) }
+                    val mono = (left + right) / 2
+                    output.writeStereo(mono, mono, leftGain, rightGain)
                 }
             }
         }
         output.flip()
+    }
+
+    private fun ByteBuffer.writeStereo(left: Int, right: Int, leftGain: Float, rightGain: Float) {
+        writeSample(left * leftGain)
+        writeSample(right * rightGain)
+    }
+
+    private fun ByteBuffer.writeSample(value: Float) {
+        val sample = value.roundToInt().coerceIn(-32768, 32767)
+        put(sample.toByte()).put((sample shr 8).toByte())
     }
 }

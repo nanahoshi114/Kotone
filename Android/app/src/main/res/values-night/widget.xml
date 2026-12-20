@@ -1,0 +1,7 @@
+<resources>
+    <color name="widget_surface_high">#222B3C</color>
+    <color name="widget_on_surface">#E6E9F2</color>
+    <color name="widget_on_variant">#B7C0D0</color>
+    <color name="widget_primary">#B8C4FF</color>
+    <color name="widget_on_primary">#0C1B6B</color>
+</resources>

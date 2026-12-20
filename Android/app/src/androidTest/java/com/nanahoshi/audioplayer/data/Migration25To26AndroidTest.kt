@@ -58,7 +58,7 @@ class Migration25To26AndroidTest {
             val name = "upgrade.db"
             val seed = Room.databaseBuilder(app, AppDatabase::class.java, name).build()
             try {
-                assertEquals(27, seed.openHelper.writableDatabase.version)
+                assertEquals(28, seed.openHelper.writableDatabase.version)
             } finally {
                 seed.close()
             }
@@ -78,9 +78,9 @@ class Migration25To26AndroidTest {
                 old.version = 25
             }
             val db = Room.databaseBuilder(app, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_25_26, AppDatabase.MIGRATION_26_27).build()
+                .addMigrations(AppDatabase.MIGRATION_25_26, AppDatabase.MIGRATION_26_27, AppDatabase.MIGRATION_27_28).build()
             try {
-                assertEquals(27, db.openHelper.writableDatabase.version)
+                assertEquals(28, db.openHelper.writableDatabase.version)
                 assertSchemaMatchesFresh(db, app)
                 val queue = db.queue().snapshot()
                 assertEquals(queue, db.queue().observe().first())

@@ -262,6 +262,9 @@ class LibraryRepository(
     suspend fun importFile(uri: Uri, folderId: Long? = null): TrackEntity = localMatcher.importFile(uri, folderId)
 
     suspend fun importTree(uri: Uri, folderId: Long?, keepStructure: Boolean): Int =
+        importTreeResult(uri, folderId, keepStructure).added
+
+    internal suspend fun importTreeResult(uri: Uri, folderId: Long?, keepStructure: Boolean) =
         localMatcher.importTree(uri, folderId, keepStructure)
 
     suspend fun folder(id: Long): FolderEntity? = withContext(Dispatchers.IO) {

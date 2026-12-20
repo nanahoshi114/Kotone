@@ -32,6 +32,7 @@ internal fun WorkFileBrowser(
     modifier: Modifier = Modifier,
     bottomPadding: PaddingValues = PaddingValues(bottom = 24.dp),
     loading: Boolean = false,
+    loadingMessage: String? = null,
     pageState: ScrollState = rememberScrollState(),
     pinnedTopInset: Dp = 0.dp,
     header: @Composable ColumnScope.() -> Unit,
@@ -47,7 +48,7 @@ internal fun WorkFileBrowser(
             Column(Modifier.fillMaxWidth().height((pageHeight - pinnedTopInset).coerceAtLeast(0.dp))) {
                 controls()
                 if (loading) {
-                    LoadingState(stringResource(R.string.stored_loading), Modifier.weight(1f).fillMaxWidth())
+                    LoadingState(loadingMessage ?: stringResource(R.string.stored_loading), Modifier.weight(1f).fillMaxWidth())
                 } else {
                     LazyColumn(
                         state = state,

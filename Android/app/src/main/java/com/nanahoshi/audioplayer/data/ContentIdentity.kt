@@ -39,7 +39,7 @@ data class FolderIdentity(val namespace: String, val segments: List<String>) {
     }
 }
 
-private fun localLocator(raw: String): String? {
+internal fun localLocator(raw: String): String? {
     if (raw.startsWith('/')) return File(raw).normalize().path
     val uri = runCatching { URI(raw).normalize() }.getOrNull() ?: return null
     if (uri.scheme.equals("file", true)) return uri.path?.takeIf { it.startsWith('/') }?.let { File(it).normalize().path }

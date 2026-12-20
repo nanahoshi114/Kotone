@@ -27,6 +27,18 @@ internal class WorkFolderRequest(val pathIds: List<Long>, val source: TrackSourc
 
 internal data class LoadedWorkFolder(val request: WorkFolderRequest, val listing: LibraryListing)
 
+internal val WorkFolderRequest.matchScope get() = MatchScope(pathIds.first(), source)
+
+internal data class FilteredWorkFolder(
+    val request: WorkFolderRequest,
+    val offlineOnly: Boolean,
+    val subtitlesOnly: Boolean,
+    val listing: LibraryListing?,
+) {
+    fun isCurrent(current: WorkFolderRequest?, offline: Boolean, subtitles: Boolean) =
+        request === current && offlineOnly == offline && subtitlesOnly == subtitles
+}
+
 internal data class WorkFolderLocation(
     val path: List<FolderEntity>,
     val request: WorkFolderRequest = WorkFolderRequest(path.map { it.id }, null),
@@ -73,14 +85,17 @@ internal fun AppGraph.observeWorkSubtitleTrackIds(
         "tracks",
         "track_subtitles",
         "library_files",
-        "whisper_jobs",
+        "subtitle_publications",
+        "japaneseasmr_media",
         "dlsite_original_entries",
         "japaneseasmr_download_entries",
         "japaneseasmr_chapter_splits",
     ),
     subtitleDisplay.crossSourceFallback,
     subtitles.revision,
-) { _, _, _ ->
+    db.whisper().observeDoneSubtitleKeys().distinctUntilChanged(),
+    db.downloads().observeSubtitlePaths().distinctUntilChanged(),
+) { _, _, _, _, _ ->
     subtitleBindings.resolveWorkSubtitleTrackIds(folderId, source)
 }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
