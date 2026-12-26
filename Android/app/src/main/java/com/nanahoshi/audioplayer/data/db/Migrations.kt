@@ -36,6 +36,7 @@ internal val DB_MIGRATIONS: Array<Migration>
         MIGRATION_25_26,
         MIGRATION_26_27,
         MIGRATION_27_28,
+        MIGRATION_28_29,
     )
 
 private fun recoverAsmrQueueCodes(connection: SQLiteConnection) {
@@ -566,5 +567,64 @@ internal val MIGRATION_27_28 = object : Migration(27, 28) {
     override fun migrate(connection: SQLiteConnection) {
         connection.execSQL("ALTER TABLE folders ADD COLUMN treeUri TEXT")
         connection.execSQL("ALTER TABLE folders ADD COLUMN treeDocumentId TEXT")
+    }
+}
+
+internal val MIGRATION_28_29 = object : Migration(28, 29) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("""
+            CREATE TABLE subtitle_cue_edits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                editScopeKey TEXT NOT NULL,
+                baseDisplayRevision TEXT NOT NULL,
+                cueOrdinal INTEGER NOT NULL,
+                origStartMs INTEGER NOT NULL,
+                origEndMs INTEGER NOT NULL,
+                origTextDigest TEXT NOT NULL,
+                editedText TEXT,
+                editedTranslation TEXT,
+                updatedAtMs INTEGER NOT NULL
+            )
+        """.trimIndent())
+        connection.execSQL(
+            "CREATE UNIQUE INDEX index_subtitle_cue_edits_editScopeKey_baseDisplayRevision_cueOrdinal " +
+                "ON subtitle_cue_edits (editScopeKey, baseDisplayRevision, cueOrdinal)",
+        )
+        connection.execSQL("""
+            CREATE TABLE subtitle_search_tracks (
+                trackId INTEGER NOT NULL,
+                sourceRevision TEXT NOT NULL,
+                editScopeKey TEXT,
+                offsetContentKey TEXT,
+                offsetSourceKey TEXT,
+                localState TEXT NOT NULL,
+                cueCount INTEGER NOT NULL,
+                indexedAtMs INTEGER NOT NULL,
+                PRIMARY KEY(trackId),
+                FOREIGN KEY(trackId) REFERENCES tracks(id) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+        """.trimIndent())
+        connection.execSQL("""
+            CREATE TABLE subtitle_search_cues (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                trackId INTEGER NOT NULL,
+                cueIndex INTEGER NOT NULL,
+                startMs INTEGER NOT NULL,
+                endMs INTEGER NOT NULL,
+                originalText TEXT NOT NULL,
+                translationText TEXT,
+                normalizedOriginalText TEXT NOT NULL,
+                normalizedTranslationText TEXT,
+                FOREIGN KEY(trackId) REFERENCES tracks(id) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+        """.trimIndent())
+        connection.execSQL("CREATE INDEX index_subtitle_search_cues_trackId ON subtitle_search_cues (trackId)")
+        connection.execSQL(
+            "CREATE UNIQUE INDEX index_subtitle_search_cues_trackId_cueIndex " +
+                "ON subtitle_search_cues (trackId, cueIndex)",
+        )
+        connection.execSQL(
+            "CREATE INDEX index_subtitle_search_cues_trackId_startMs ON subtitle_search_cues (trackId, startMs)",
+        )
     }
 }

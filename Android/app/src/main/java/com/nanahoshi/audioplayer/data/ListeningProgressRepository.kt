@@ -2,6 +2,8 @@ package com.nanahoshi.audioplayer.data
 
 import com.nanahoshi.audioplayer.data.db.HistoryAndAssetsDao
 import com.nanahoshi.audioplayer.data.db.ListeningHistoryDao
+import com.nanahoshi.audioplayer.data.db.SubtitleCueEditDao
+import com.nanahoshi.audioplayer.data.db.SubtitleSearchDao
 import com.nanahoshi.audioplayer.data.db.ListeningProgressEntity
 import com.nanahoshi.audioplayer.data.db.RecentPlaybackEntity
 import com.nanahoshi.audioplayer.data.db.SubtitleOffsetPrefEntity
@@ -104,8 +106,10 @@ internal fun migratedRecent(row: RecentPlaybackEntity, destination: RecentPlayba
 
 internal suspend fun HistoryAndAssetsDao.adoptIdentity(
     old: ContentIdentity, new: ContentIdentity, trackId: Long, indexed: Boolean = false, retainWork: Boolean = false,
+    edits: SubtitleCueEditDao? = null, search: SubtitleSearchDao? = null,
 ) {
     if (old.contentKey == new.contentKey) return
+    migrateSubtitleIdentityReferences(edits, search, old.contentKey, new.contentKey)
     recentForWork(old.workKey)?.takeIf { it.contentKey == old.contentKey }?.let { row ->
         val merged = migratedRecent(row, recentForWork(new.workKey), new)
         removeRecent(old.workKey, old.contentKey)
@@ -175,11 +179,12 @@ internal suspend fun HistoryAndAssetsDao.adoptIdentity(
 // namespaces are deliberately different for DLsite and for local subdirectories.
 internal suspend fun HistoryAndAssetsDao.adoptTree(
     before: WorkEntryIndex, after: WorkEntryIndex, source: TrackSource, remainingWorks: Set<String>,
+    edits: SubtitleCueEditDao? = null, search: SubtitleSearchDao? = null,
 ) {
     val routes = mutableMapOf(after.workKey to mutableSetOf(before.workKey))
     for ((id, old) in before.tracks) {
         val new = after.tracks.getValue(id)
-        adoptIdentity(old, new, id, indexed = true)
+        adoptIdentity(old, new, id, indexed = true, edits = edits, search = search)
         routes.getOrPut(new.workKey) { mutableSetOf() }.add(old.workKey)
     }
     for ((destination, origins) in routes) {

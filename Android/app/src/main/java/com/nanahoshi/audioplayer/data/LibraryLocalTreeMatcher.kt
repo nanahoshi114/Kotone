@@ -372,7 +372,10 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
                 }
                 val after = checkNotNull(entries.index(root.id))
                 val remainingWorks = db.queue().localCandidates().mapNotNull { ContentIdentity.resolve(it)?.workKey }.toSet()
-                history.adoptTree(before, after, work.source, remainingWorks)
+                history.adoptTree(
+                    before, after, work.source, remainingWorks,
+                    edits = db.subtitleEdits(), search = db.subtitleSearch(),
+                )
                 for ((fileId, remote) in assignment.libraryFiles) {
                     val existing = db.files().get(fileId)
                     db.files().attachWork(

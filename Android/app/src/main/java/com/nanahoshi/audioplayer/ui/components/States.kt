@@ -49,24 +49,27 @@ fun EmptyState(
     message: String? = null,
     icon: ImageVector = Icons.Outlined.MusicOff,
     actionLabel: String? = null,
+    compact: Boolean = false,
     onAction: (() -> Unit)? = null,
 ) {
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 28.dp),
+        modifier.fillMaxWidth().then(if (compact) Modifier else Modifier.padding(horizontal = 32.dp, vertical = 28.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (!compact) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 12.dp),
+            modifier = if (compact) Modifier else Modifier.padding(top = 12.dp),
         )
         if (!message.isNullOrBlank()) {
             Text(

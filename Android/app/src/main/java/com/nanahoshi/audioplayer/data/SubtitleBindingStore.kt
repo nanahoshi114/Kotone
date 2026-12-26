@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.data
 
+import com.nanahoshi.audioplayer.playback.invalidateSubtitleSearchForTrack
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -175,7 +176,10 @@ class SubtitleBindingStore(
 
     suspend fun clearBinding(trackId: Long) = mutate {
         val previous = db.withTransaction {
-            dao.getForTrack(trackId)?.also { dao.deleteForTrack(trackId) }
+            dao.getForTrack(trackId)?.also {
+                dao.deleteForTrack(trackId)
+                db.invalidateSubtitleSearchForTrack(trackId)
+            }
         }
         if (previous != null) {
             subtitles.invalidate()
@@ -367,6 +371,7 @@ class SubtitleBindingStore(
     }
 
     internal suspend fun cleanupDetached(rows: List<TrackSubtitleBindingEntity>) = mutate {
+        db.withTransaction { invalidateBindings(rows) }
         rows.distinctBy { row ->
             row.kind to if (row.kind == TrackSubtitleKind.APP_FILE) row.uri?.let(::canonicalPath) else row.treeUri ?: row.uri
         }.forEach { cleanupReplaced(it) }
@@ -394,6 +399,7 @@ class SubtitleBindingStore(
     internal suspend fun commit(rows: List<TrackSubtitleBindingEntity>) {
         if (rows.isEmpty()) return
         val previous = db.withTransaction {
+            invalidateBindings(rows)
             rows.distinctBy { it.trackId }.also { require(it.size == rows.size) }.mapNotNull { row ->
                 val old = dao.getForTrack(row.trackId)
                 dao.upsert(row.copy(
@@ -406,6 +412,13 @@ class SubtitleBindingStore(
         }
         subtitles.invalidate()
         previous.forEach { cleanupReplaced(it) }
+    }
+
+    private suspend fun invalidateBindings(rows: List<TrackSubtitleBindingEntity>) {
+        rows.map { it.trackId }.distinct().chunked(500).forEach { ids ->
+            db.subtitleSearch().deleteCuesForTracks(ids)
+            db.subtitleSearch().deleteTracks(ids)
+        }
     }
 
     private fun sameTarget(old: TrackSubtitleBindingEntity, row: TrackSubtitleBindingEntity): Boolean =

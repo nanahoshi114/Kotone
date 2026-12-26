@@ -4,9 +4,10 @@
 
 - 25→26 升级时，旧 ASMR 队列的数字标识仅作查询线索。结合文件键与目录、文章或下载记录唯一定位来源编号，保留前缀和前导零；缺少证据或存在歧义时不猜测编号。
 
-- `AppDatabase` 当前版本为 **28**，`exportSchema = false`。新安装按实体建表，升级使用显式 `MIGRATION_*`；不支持数据库降级。
+- `AppDatabase` 当前版本为 **29**，`exportSchema = false`。新安装按实体建表，升级使用显式 `MIGRATION_*`；不支持数据库降级。
 - 新增可空列时，迁移 `ALTER TABLE ... ADD COLUMN` 禁止设置 `DEFAULT`，实体字段禁止设置 `@ColumnInfo(defaultValue)`，确保新装与升级结构一致（沿用 `endpoint`、`translatedAt`、`translateStatus`、`skipTranslate`、`model`、`biliImportPart` 等列规范）。
-- 历史迁移关键节点（18→28）：
+- 历史迁移关键节点（18→29）：
+  - **28→29**：只建表和索引，不扫描媒体。`subtitle_cue_edits` 是用户数据，按作用域、基准修订和原始序号唯一，不随单个曲目级联删除。`subtitle_search_tracks`、`subtitle_search_cues` 是可重建缓存，随曲目级联删除；不能用清索引代替清手改。三表均不写入 PortableBackup。SAF 换绑或内容认领时同步迁移非生成修改和偏移身份，冲突按更新时间、记录 ID 决定；生成修改仍按音频指纹共享。
   - **27→28**：folders 增加可空 TEXT 列 treeUri、treeDocumentId，无 SQL 默认值。旧目录按需手动关联。
   - **18→19**：移除废弃表 `bili_import_intents`，保留恒为 NULL 的 `downloads.biliImportPart` 列（minSdk 24 的 SQLite 不支持 `DROP COLUMN`，不重建下载表）。
   - **19→20**：为下载、听写和独立翻译任务增加可空 `progressSummary` 摘要列。

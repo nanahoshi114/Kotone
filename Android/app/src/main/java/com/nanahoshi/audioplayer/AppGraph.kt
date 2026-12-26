@@ -268,6 +268,7 @@ class AppGraph(app: Application) {
     val hiddenEntries = player.hiddenEntries
     val subtitleSearch = com.nanahoshi.audioplayer.data.SubtitleSearchRepository(
         db, subtitles, contentResolver, player, hiddenEntries,
+        pendingOffsets = { subtitleOffsets.pendingOffsets.value },
     )
     val collectionsRepository = com.nanahoshi.audioplayer.data.SystemCollectionRepository(
         db, privacyPreferences, contentResolver, player, bookmarks, library, hiddenEntries,

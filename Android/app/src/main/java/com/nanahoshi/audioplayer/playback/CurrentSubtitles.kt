@@ -34,6 +34,16 @@ internal data class CurrentSubtitleState(
     fun forItem(id: Long): LoadedSubtitles? = loaded.takeIf { queueItemId == id }
 }
 
+private data class LocalSubtitleOverride(
+    val queueItemId: Long,
+    val loaded: LoadedSubtitles,
+) {
+    fun matches(base: LoadedSubtitles): Boolean =
+        base.editScopeKey != null &&
+            loaded.editScopeKey == base.editScopeKey &&
+            loaded.baseDisplayRevision == base.baseDisplayRevision
+}
+
 internal class CurrentSubtitles(
     scope: CoroutineScope,
     queue: Flow<List<QueuedTrack>>,
@@ -45,6 +55,7 @@ internal class CurrentSubtitles(
     private val _selection = MutableStateFlow(SubtitleSelection())
     val selection = _selection.asStateFlow()
     private val revision = MutableStateFlow(0L)
+    private val localOverride = MutableStateFlow<LocalSubtitleOverride?>(null)
 
     private val currentItem = combine(
         selection.map { it.queueItemId },
@@ -54,7 +65,7 @@ internal class CurrentSubtitles(
         id to rows.firstOrNull { it.queueItemId == id }?.copy(position = 0)
     }.distinctUntilChanged()
 
-    val state = channelFlow {
+    private val baseState = channelFlow {
         var pending: Job? = null
         combine(currentItem, changes, revision) { item, _, _ -> item }.collect { (id, row) ->
             // Start the next item without waiting for a previous blocking file or session read.
@@ -63,6 +74,9 @@ internal class CurrentSubtitles(
             pending = launch {
                 val loaded = row?.let { load(it) } ?: LoadedSubtitles(emptyList(), false, false)
                 ensureActive()
+                localOverride.update { current ->
+                    if (current != null && current.queueItemId == id && !current.matches(loaded)) null else current
+                }
                 val key = loaded.offsetKey
                 if (key == null || offsets == null || observeOffset == null) {
                     if (selection.value.queueItemId == id) send(CurrentSubtitleState(id, loaded))
@@ -79,12 +93,25 @@ internal class CurrentSubtitles(
         }
     }.stateIn(
         scope,
-        // Give the overlay time to take over when the activity stops collecting.
+        SharingStarted.WhileSubscribed(stopTimeoutMillis = 750, replayExpirationMillis = 0),
+        CurrentSubtitleState(),
+    )
+
+    val state = combine(baseState, localOverride) { base, override ->
+        val loaded = base.loaded
+        if (loaded != null && override != null && override.queueItemId == base.queueItemId && override.matches(loaded)) {
+            base.copy(loaded = override.loaded.withOffset(loaded.appliedOffsetMs))
+        } else {
+            base
+        }
+    }.stateIn(
+        scope,
         SharingStarted.WhileSubscribed(stopTimeoutMillis = 750, replayExpirationMillis = 0),
         CurrentSubtitleState(),
     )
 
     fun select(queueItemId: Long) {
+        if (selection.value.queueItemId != queueItemId) localOverride.value = null
         _selection.update { if (it.queueItemId == queueItemId) it else SubtitleSelection(queueItemId) }
     }
 
@@ -106,6 +133,11 @@ internal class CurrentSubtitles(
         val key = loaded.offsetKey ?: return null
         return if (delta == null) offsets?.reset(key, snapshot.settledOffsetMs)
         else offsets?.step(key, snapshot.settledOffsetMs, delta)
+    }
+
+    fun applyLocalEdit(queueItemId: Long, loaded: LoadedSubtitles) {
+        if (selection.value.queueItemId != queueItemId) return
+        localOverride.value = LocalSubtitleOverride(queueItemId, loaded)
     }
 
     fun refresh() {

@@ -65,8 +65,11 @@ class DownloadStatusConverter {
         SystemCollectionEntity::class,
         HiddenWorkEntryEntity::class,
         SearchHistoryEntity::class,
+        SubtitleCueEditEntity::class,
+        SubtitleSearchTrackEntity::class,
+        SubtitleSearchCueEntity::class,
     ],
-    version = 28,
+    version = 29,
     exportSchema = false,
 )
 @TypeConverters(TrackSourceConverter::class, FileKindConverter::class, DownloadStatusConverter::class)
@@ -86,6 +89,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun downloads(): DownloadDao
     abstract fun whisper(): WhisperDao
     abstract fun translations(): TranslationDao
+    abstract fun subtitleEdits(): SubtitleCueEditDao
+    abstract fun subtitleSearch(): SubtitleSearchDao
 
     companion object {
         /** 按版本顺序排列的全部迁移；测试也应直接复用，避免各自复制遗漏。 */
@@ -101,6 +106,9 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal val MIGRATION_27_28: Migration
             get() = com.nanahoshi.audioplayer.data.db.MIGRATION_27_28
+
+        internal val MIGRATION_28_29: Migration
+            get() = com.nanahoshi.audioplayer.data.db.MIGRATION_28_29
 
         internal val MIGRATION_26_27: Migration
             get() = com.nanahoshi.audioplayer.data.db.MIGRATION_26_27

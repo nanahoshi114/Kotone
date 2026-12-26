@@ -308,6 +308,8 @@ class JaChapterResolverTest {
             override suspend fun media(postId: String, key: String) = this@FakeStores.media[postId to key]
             override suspend fun mediaForPost(postId: String) = this@FakeStores.media.values.filter { it.postId == postId }
             override suspend fun mediaForTrack(trackId: Long) = this@FakeStores.media.values.firstOrNull { it.trackId == trackId }
+            override suspend fun mediaForTracks(ids: List<Long>) =
+                this@FakeStores.media.values.filter { it.trackId in ids }
             override suspend fun track(postId: String, key: String) =
                 this@FakeStores.media[postId to key]?.trackId?.let { tracksMap[it] }
             override suspend fun fillDuration(trackId: Long, duration: Long) = Unit

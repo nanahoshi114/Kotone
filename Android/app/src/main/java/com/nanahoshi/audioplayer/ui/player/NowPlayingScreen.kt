@@ -222,6 +222,7 @@ import com.nanahoshi.audioplayer.ui.components.pressScale
 import com.nanahoshi.audioplayer.ui.components.rememberLocalNetworkAccess
 import com.nanahoshi.audioplayer.ui.components.rememberOptimisticReorderList
 import com.nanahoshi.audioplayer.ui.components.reorderableAnimateModifier
+import com.nanahoshi.audioplayer.ui.library.PlaylistPickDialog
 import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 import com.nanahoshi.audioplayer.ui.theme.LocalDarkTheme
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
@@ -265,6 +266,7 @@ fun NowPlayingScreen(
     val subtitleOffsetMs by viewModel.subtitleOffsetMs.collectAsStateWithLifecycle()
     val readerFontScale by viewModel.readerFontScale.collectAsStateWithLifecycle()
     val readerLineSpacing by viewModel.readerLineSpacing.collectAsStateWithLifecycle()
+    val embeddedPlainLyrics by viewModel.embeddedPlainLyrics.collectAsStateWithLifecycle()
     val desktopSubtitlesEnabled by viewModel.desktopSubtitlesEnabled.collectAsStateWithLifecycle()
     val desktopLocked by viewModel.desktopLocked.collectAsStateWithLifecycle()
     val showDesktopUnlockHint by viewModel.showDesktopUnlockHint.collectAsStateWithLifecycle()
@@ -422,8 +424,9 @@ fun NowPlayingScreen(
     val effectiveDisplayMode = if (selected) subtitleDisplayMode else SubtitleDisplayMode.TRANSLATED
     val subtitle = cues.lastOrNull { state.positionMs in it.startMs until it.endMs }
         ?.line(effectiveDisplayMode).orEmpty()
-    var showSubtitles by remember { mutableStateOf(false) }
+    var showSubtitles by rememberSaveable { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    var playlistTrackId by rememberSaveable { mutableStateOf<Long?>(null) }
     var audioTuningSheet by remember { mutableStateOf(false) }
     var bookmarksSheet by remember { mutableStateOf(false) }
     var bookmarkExportText by remember { mutableStateOf<String?>(null) }
@@ -444,14 +447,16 @@ fun NowPlayingScreen(
     var subtitleSearchInitialQuery by remember { mutableStateOf("") }
     var confirmDesktopLock by remember { mutableStateOf(false) }
     var awaitingOverlayReturn by rememberSaveable { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<PendingSubtitleDelete?>(null) }
+    var pendingDelete by remember(
+        state.queueItemId, loaded?.editScopeKey, loaded?.baseDisplayRevision, loaded?.overlayOutputName,
+    ) { mutableStateOf<PendingSubtitleDelete?>(null) }
     var pendingClearBindingTrackId by remember(state.queueItemId) { mutableStateOf<Long?>(null) }
     var pendingAltRecovery by remember(state.queueItemId, recoveryPlan?.generation) {
         mutableStateOf<PlaybackRecoveryOption.AltSourceTrack?>(null)
     }
     fun requestSubtitleDelete(mode: SubtitleDeleteMode) {
         current?.let {
-            pendingDelete = PendingSubtitleDelete(it, mode, loaded?.generatedFingerprint, loaded?.overlayOutputName)
+            pendingDelete = PendingSubtitleDelete(it, mode, loaded)
         }
     }
     var fullTitle by remember { mutableStateOf(false) }
@@ -542,14 +547,12 @@ fun NowPlayingScreen(
             }
             DeleteSubtitleLanguageDialog(
                 target = langTarget,
-                translationOverlay = target.generatedFingerprint == null,
+                translationOverlay = target.shown?.generatedFingerprint == null,
                 onConfirm = {
                     pendingDelete = null
-                    viewModel.deleteSubtitleLanguage(
-                        target.generatedFingerprint,
-                        target.overlayOutputName,
-                        langTarget,
-                    )
+                    target.shown?.let { shown ->
+                        viewModel.deleteSubtitleLanguage(target.row.queueItemId, shown, langTarget)
+                    }
                 },
                 onDismiss = { pendingDelete = null },
             )
@@ -635,6 +638,7 @@ fun NowPlayingScreen(
                                     sleepDialog ||
                                     fullTitle ||
                                     moreMenu ||
+                                    playlistTrackId != null ||
                                     confirmDesktopLock ||
                                     confirmClear ||
                                     pendingDelete != null ||
@@ -874,6 +878,23 @@ fun NowPlayingScreen(
                                                     onClick = {
                                                         moreMenu = false
                                                         viewModel.toggleWatchLater()
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.library_add_playlist)) },
+                                                    leadingIcon = {
+                                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                                                    },
+                                                    enabled = trialSession == null && current != null,
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        // Keep the selected track even if playback advances while picking.
+                                                        val trackId = current?.trackId?.takeIf { it > 0L }
+                                                        if (trackId == null) {
+                                                            viewModel.showMessage(R.string.player_playlist_library_required)
+                                                        } else {
+                                                            playlistTrackId = trackId
+                                                        }
                                                     },
                                                 )
                                                 DropdownMenuItem(
@@ -1183,6 +1204,7 @@ fun NowPlayingScreen(
                                     onDisplayMode = viewModel::setSubtitleDisplayMode,
                                     readerFontScale = readerFontScale,
                                     readerLineSpacing = readerLineSpacing,
+                                    embeddedPlainLyrics = embeddedPlainLyrics,
                                     onReaderFontScale = viewModel::setReaderFontScale,
                                     onReaderLineSpacing = viewModel::setReaderLineSpacing,
                                     canAdjustOffset = loaded?.offsetKey != null &&
@@ -1227,9 +1249,10 @@ fun NowPlayingScreen(
                                     onClearBinding = {
                                         pendingClearBindingTrackId = current?.trackId?.takeIf { it > 0L }
                                     },
-                                    canDeleteChinese = !subtitleBusy && cues.hasTranslation() &&
-                                        (loaded?.generated == true || loaded?.overlayOutputName != null),
-                                    canDeleteOriginal = !subtitleBusy && cues.hasTranslation() && loaded?.generated == true,
+                                    canDeleteChinese = !subtitleBusy && loaded?.baseDisplayCues?.hasTranslation() == true &&
+                                        (loaded.generated || loaded.overlayOutputName != null),
+                                    canDeleteOriginal = !subtitleBusy && loaded?.generated == true &&
+                                        loaded.baseDisplayCues.hasTranslation() && loaded.editedCues.hasTranslation(),
                                     onDeleteChinese = { requestSubtitleDelete(SubtitleDeleteMode.CHINESE_ONLY) },
                                     onDeleteOriginal = { requestSubtitleDelete(SubtitleDeleteMode.ORIGINAL_ONLY) },
                                     onDelete = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) },
@@ -1292,6 +1315,21 @@ fun NowPlayingScreen(
                                     },
                                     emptyNotice = loaded?.notice,
                                     emptyErrorNotice = failedReaderNotice,
+                                    baseCueCount = loaded?.baseDisplayCues?.size ?: cues.size,
+                                    displayOrdinals = loaded?.displayOrdinals ?: cues.indices.toList(),
+                                    editedOrdinals = loaded?.editedOrdinals.orEmpty(),
+                                    editScopeKey = loaded?.editScopeKey,
+                                    editRevision = loaded?.baseDisplayRevision,
+                                    unmatchedEdits = loaded?.unmatchedEdits.orEmpty(),
+                                    onSaveCueEdit = { ordinal, text, translation ->
+                                        loaded?.let { viewModel.saveSubtitleCueEdit(subtitleState.queueItemId, it, ordinal, text, translation) }
+                                    },
+                                    onResetCueEdit = { ordinal ->
+                                        loaded?.let { viewModel.resetSubtitleCueEdit(subtitleState.queueItemId, it, ordinal) }
+                                    },
+                                    onDeleteUnmatchedEdit = { editId ->
+                                        loaded?.let { viewModel.deleteUnmatchedSubtitleEdit(subtitleState.queueItemId, it, editId) }
+                                    },
                                     onExportSubtitles = if (!canExportSubtitles) null else ({
                                         val snapshot = viewModel.buildSubtitleExportSnapshot()
                                         if (snapshot != null) {
@@ -1565,6 +1603,24 @@ fun NowPlayingScreen(
             }
         }
     }
+    playlistTrackId?.let { trackId ->
+        val playlists by viewModel.editablePlaylists.collectAsStateWithLifecycle(initialValue = null)
+        playlists?.let { choices ->
+            PlaylistPickDialog(
+                playlists = choices,
+                onPick = { playlistId ->
+                    playlistTrackId = null
+                    viewModel.addToPlaylist(trackId, playlistId)
+                },
+                onCreateAndAdd = { name ->
+                    playlistTrackId = null
+                    viewModel.createPlaylistAndAdd(trackId, name)
+                },
+                onDismiss = { playlistTrackId = null },
+            )
+        }
+    }
+
     if (sleepDialog) {
         SleepTimerDialog(
             onDismiss = { sleepDialog = false },
@@ -1597,6 +1653,7 @@ fun NowPlayingScreen(
             onSetAbLoopB = viewModel::setAbLoopB,
             onClearAbLoop = viewModel::clearAbLoop,
             playbackTuning = playbackTuning,
+            onPeakProtectionChange = viewModel::setPeakProtection,
             onLoudnessBoostEnabledChange = viewModel::setLoudnessBoostEnabled,
             onLoudnessBoostLevelMbChange = viewModel::setLoudnessBoostLevelMb,
             onPauseRewindEnabledChange = viewModel::setPauseRewindEnabled,

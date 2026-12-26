@@ -25,7 +25,7 @@ internal class LoudnessBoostController(private val create: (Int) -> SessionBoost
 
     @OptIn(UnstableApi::class)
     fun update(session: Int, tuning: PlaybackTuning) {
-        if (!tuning.loudnessBoostEnabled || session <= 0 || session == C.AUDIO_SESSION_ID_UNSET) return release()
+        if (tuning.peakProtection || !tuning.loudnessBoostEnabled || session <= 0 || session == C.AUDIO_SESSION_ID_UNSET) return release()
         if (session != boundSession) release()
         try {
             val active = effect ?: create(session).also {

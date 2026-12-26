@@ -54,9 +54,11 @@ class IsolatedTestApp private constructor(
     }
 
     companion object {
-        internal fun create(base: Context): IsolatedTestApp {
+        internal fun create(base: Context, durable: Boolean = false): IsolatedTestApp {
             val runId = UUID.randomUUID().toString()
-            val root = File(base.cacheDir, "isolated-test-$runId").apply { mkdirs() }
+            // Storage-pressure tests must keep source media and Room files outside evictable cache.
+            val parent = if (durable) base.noBackupFilesDir else base.cacheDir
+            val root = File(parent, "isolated-test-$runId").apply { check(mkdirs()) }
             return IsolatedTestApp(base, root, "test-$runId")
         }
     }
@@ -65,9 +67,10 @@ class IsolatedTestApp private constructor(
 /** 在隔离目录与隔离偏好中运行测试块，结束后清理所有临时内容。 */
 suspend fun <T> withIsolatedApp(
     base: Context = InstrumentationRegistry.getInstrumentation().targetContext,
+    durable: Boolean = false,
     block: suspend (IsolatedTestApp) -> T,
 ): T {
-    val app = IsolatedTestApp.create(base)
+    val app = IsolatedTestApp.create(base, durable)
     return try {
         block(app)
     } finally {

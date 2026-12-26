@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.playback
 
+import com.nanahoshi.audioplayer.data.db.SubtitleCueEditEntity
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode.*
 import com.nanahoshi.audioplayer.playback.SubtitleExportFormat.*
 import com.nanahoshi.audioplayer.ui.player.exportSnapshot
@@ -79,6 +80,158 @@ class SubtitleExporterTest {
         assertEquals("[00:00.00]one\n", render(LRC, ORIGINAL, source, true))
         assertFalse(render(SRT, ORIGINAL, source, true).contains("drop"))
         assertTrue(render(SRT, ORIGINAL, source, false).contains("drop"))
+    }
+
+    @Test fun lrcKeepsCentisecondsWhenNoCollisionAndConvertsWholeDocumentOnCollision() {
+        val plain = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "a"),
+            SubtitleCue(1_021, 3_000, "b"),
+        ))
+        assertEquals("[00:01.00]a\n[00:01.02]b\n", render(LRC, ORIGINAL, plain))
+
+        val colliding = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "a"),
+            SubtitleCue(1_005, 3_000, "b"),
+            SubtitleCue(2_000, 4_000, "c"),
+        ))
+        assertEquals(
+            "[00:01.000]a\n[00:01.005]b\n[00:02.000]c\n",
+            render(LRC, ORIGINAL, colliding),
+        )
+        val hiddenCollision = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "a"),
+            SubtitleCue(1_009, 3_000, "b"),
+        ))
+        assertEquals("[00:01.000]a\n[00:01.009]b\n", render(LRC, ORIGINAL, hiddenCollision))
+        assertEquals("", render(LRC, ORIGINAL, snapshot.copy(unshiftedCues = listOf(SubtitleCue(1_000, 2_000, " ")))))
+    }
+
+    @Test fun lrcCollisionOrdersSameTimeCuesByAtLeastOneMillisecondWithoutHittingLaterCue() {
+        val sameTime = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "a"),
+            SubtitleCue(1_000, 2_000, "b"),
+            SubtitleCue(1_000, 2_000, "c"),
+            SubtitleCue(1_002, 2_000, "d"),
+        ))
+        assertEquals(
+            "[00:01.000]a\n[00:01.001]b\n[00:01.002]c\n[00:01.003]d\n",
+            render(LRC, ORIGINAL, sameTime),
+        )
+        val sparse = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "a"),
+            SubtitleCue(1_000, 2_000, "b"),
+            SubtitleCue(1_005, 2_000, "c"),
+        ))
+        assertEquals(
+            "[00:01.000]a\n[00:01.001]b\n[00:01.005]c\n",
+            render(LRC, ORIGINAL, sparse),
+        )
+    }
+
+    @Test fun lrcBilingualSameCueSharesStampAndRoundTripsAdjacentCues() {
+        val single = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "one\nline", "uno\r\nline"),
+        ))
+        assertEquals(
+            "[00:01.00]one line\n[00:01.00]uno line\n",
+            render(LRC, BILINGUAL, single),
+        )
+        assertEquals("[00:01.00]one line\n", render(LRC, ORIGINAL, single))
+        assertEquals("[00:01.00]uno line\n", render(LRC, TRANSLATED, single))
+
+        val adjacent = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "one", "uno"),
+            SubtitleCue(1_000, 2_000, "two", "dos"),
+        ))
+        val rendered = render(LRC, BILINGUAL, adjacent)
+        assertEquals(
+            "[00:01.000]one\n[00:01.000]uno\n[00:01.001]two\n[00:01.001]dos\n",
+            rendered,
+        )
+        val parsed = parseSubtitleDocument(rendered)
+        assertEquals(listOf(1_000L, 1_001L), parsed.map { it.startMs })
+        assertEquals(listOf("one", "two"), parsed.map { it.text })
+        assertEquals(listOf("uno", "dos"), parsed.map { it.translation })
+        assertEquals("[00:01.00]one\n[00:01.00]uno\n[00:02.00]last\n", render(
+            LRC, BILINGUAL,
+            snapshot.copy(unshiftedCues = listOf(
+                SubtitleCue(1_000, 2_000, "one", "uno"),
+                SubtitleCue(2_000, 3_000, "last"),
+            )),
+        ))
+    }
+
+    @Test fun lrcFoldsInternalNewlinesInOriginalAndTranslation() {
+        val source = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(1_000, 2_000, "  a\n \r\n\nb  ", "  x\ny  "),
+            SubtitleCue(1_500, 2_000, "blank translation", " \n "),
+            SubtitleCue(1_500, 2_000, " \n ", " \n "),
+            SubtitleCue(1_999, 2_000, " \n ", "only translation"),
+        ))
+        assertEquals(
+            "[00:01.00]a b\n[00:01.00]x y\n[00:01.50]blank translation\n[00:01.99]only translation\n",
+            render(LRC, BILINGUAL, source),
+        )
+        assertEquals(
+            "[00:01.00]a b\n[00:01.50]blank translation\n",
+            render(LRC, ORIGINAL, source),
+        )
+        assertEquals(
+            "[00:01.00]x y\n[00:01.50]blank translation\n[00:01.99]only translation\n",
+            render(LRC, TRANSLATED, source),
+        )
+    }
+
+    @Test fun lrcLargeNegativeOffsetKeepsOpenEndedSurvivorAndCentisecondRoundTrip() {
+        // A finite end behind the negative offset is dropped, but an open-ended cue
+        // survives when its start is pushed into range. With no same-centisecond peers,
+        // LRC intentionally keeps the two-digit centisecond contract.
+        val source = listOf(
+            SubtitleCue(36_000_001_427, 36_000_002_000, "in range"),
+            SubtitleCue(0, 500, "dropped finite end"),
+            cue.copy(startMs = 0, text = "open end"),
+        )
+        val picture = snapshot.copy(appliedOffsetMs = -36_000_000_000L, unshiftedCues = source)
+        val rendered = render(LRC, ORIGINAL, picture, true)
+        assertEquals("[00:00.00]open end\n[00:01.42]in range\n", rendered)
+        val parsed = parseSubtitleDocument(rendered)
+        assertEquals(listOf(0L, 1_420L), parsed.map { it.startMs })
+        assertEquals(listOf("open end", "in range"), parsed.map { it.text })
+    }
+
+    @Test fun lrcCollisionAtMillisecondCarryKeepsEverySecondInRange() {
+        val source = snapshot.copy(unshiftedCues = listOf(
+            SubtitleCue(59_998, 61_000, "a"),
+            SubtitleCue(59_998, 61_000, "b"),
+            SubtitleCue(59_998, 61_000, "c"),
+            SubtitleCue(60_000, 61_000, "d"),
+        ))
+        val rendered = render(LRC, ORIGINAL, source)
+        assertEquals("[00:59.998]a\n[00:59.999]b\n[01:00.000]c\n[01:00.001]d\n", rendered)
+        assertEquals(listOf(59_998L, 59_999L, 60_000L, 60_001L), parseSubtitleDocument(rendered).map { it.startMs })
+    }
+
+    @Test fun lrcUsesEditedProjectionSnapshotAndOffsetOnce() {
+        val base = listOf(SubtitleCue(0, 1_000, "raw", "trans"))
+        val loaded = LoadedSubtitles(
+            base, false, false, sourceCues = base, unshiftedCues = base,
+            appliedOffsetMs = 1_500, editScopeKey = "subtitle:local:/a:fp",
+        )
+        val record = SubtitleCueEditEntity(
+            id = 1, editScopeKey = "subtitle:local:/a:fp",
+            baseDisplayRevision = loaded.baseDisplayRevision, cueOrdinal = 0,
+            origStartMs = 0, origEndMs = 1_000, origTextDigest = cueTextDigest("raw"),
+            editedText = "edited", editedTranslation = "edited trans", updatedAtMs = 1,
+        )
+        val edited = loaded.withCueEditRecords(listOf(record))
+        val exported = requireNotNull(edited.exportSnapshot("track", 4_000))
+        assertEquals(1_500L, exported.appliedOffsetMs)
+        assertEquals(listOf("edited"), exported.unshiftedCues.map { it.text })
+        assertEquals(
+            "[00:01.50]edited\n[00:01.50]edited trans\n",
+            render(LRC, BILINGUAL, exported, true),
+        )
+        assertEquals("[00:00.00]edited\n", render(LRC, ORIGINAL, exported, false))
     }
 
     @Test fun safeNamesAndNoMetadataInOutput() {

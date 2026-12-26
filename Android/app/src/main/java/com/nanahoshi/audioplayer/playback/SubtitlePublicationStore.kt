@@ -12,6 +12,7 @@ internal const val PUBLICATION_STAGING_DIR = "subtitle-publications"
 internal const val PUBLICATION_FILE_PREFIX = "@file:"
 internal const val INLINE_PUBLICATION_CHAR_LIMIT = 256 * 1024
 private const val PUBLICATION_CHUNK_CHARS = 250_000
+private val GENERATED_PUBLICATION_FILE = Regex("[0-9a-f]{64}\\.json")
 
 internal suspend fun SubtitleSource.finishPublication(
     meta: SubtitlePublicationMeta,
@@ -54,11 +55,22 @@ internal suspend fun SubtitleSource.finishPublication(
                 if (fingerprint != null && !removeLegacyJaWorkOverlaySiblings(target, row, fingerprint)) return false
             }
         }
+        val generatedScope = if (GENERATED_PUBLICATION_FILE.matches(meta.filename)) {
+            generatedEditScopeKey(meta.filename.removeSuffix(".json"))
+        } else null
+        val overlayContentKey = if (generatedScope == null && job != null) {
+            subtitleEditContentKeyForJob(job)
+        } else null
         db.withTransaction {
             meta.translationJobId?.let { db.translations().finishIfActive(it) }
             meta.whisperJobId?.let { db.whisper().markTranslated(it, meta.translatedAt) }
             if (recovering) finishProgressPublication(meta, true)
             db.translations().clearPublication(meta.filename)
+            when {
+                generatedScope != null -> db.invalidateSubtitleSearchForScope(generatedScope)
+                overlayContentKey != null ->
+                    db.invalidateSubtitleSearchForContentKey(overlayContentKey)
+            }
         }
         stagedFile.delete()
         true

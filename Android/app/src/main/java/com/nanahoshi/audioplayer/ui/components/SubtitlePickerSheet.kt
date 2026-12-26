@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
@@ -30,7 +31,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -490,54 +491,30 @@ internal fun TrackSubtitlePickerSheet(
         }
 
         pendingExternalChoice?.let { (uri, displayName) ->
-            AlertDialog(
-                onDismissRequest = { if (!busy) pendingExternalChoice = null },
-                title = { Text(displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                text = { Text(stringResource(R.string.subtitle_picker_external_mode_message)) },
-                confirmButton = {
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AppTonalButton(
-                            text = stringResource(R.string.subtitle_picker_link_original),
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                pendingExternalChoice = null
-                                runAction(closeAfter = true) {
-                                    when (actions.bindExternalUri(libraryTrack.id, uri, displayName)) {
-                                        BindExternalResult.Bound -> true
-                                        BindExternalResult.NeedsAppCopy -> {
-                                            needsCopyPrompt = uri to displayName
-                                            false
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                        AppOutlinedButton(
-                            text = stringResource(R.string.subtitle_picker_import_copy_to_app),
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                pendingExternalChoice = null
-                                runAction(closeAfter = true) {
-                                    val ok = actions.importAndBindCopy(libraryTrack.id, uri, displayName)
-                                    if (!ok) actions.showMessage(R.string.subtitle_picker_import_failed)
-                                    ok
-                                }
-                            },
-                        )
+            ExternalSubtitleChoiceDialog(
+                displayName = displayName,
+                busy = busy,
+                onLink = {
+                    pendingExternalChoice = null
+                    runAction(closeAfter = true) {
+                        when (actions.bindExternalUri(libraryTrack.id, uri, displayName)) {
+                            BindExternalResult.Bound -> true
+                            BindExternalResult.NeedsAppCopy -> {
+                                needsCopyPrompt = uri to displayName
+                                false
+                            }
+                        }
                     }
                 },
-                dismissButton = {
-                    AppTextButton(
-                        text = stringResource(R.string.common_cancel),
-                        enabled = !busy,
-                        onClick = { pendingExternalChoice = null },
-                    )
+                onCopy = {
+                    pendingExternalChoice = null
+                    runAction(closeAfter = true) {
+                        val ok = actions.importAndBindCopy(libraryTrack.id, uri, displayName)
+                        if (!ok) actions.showMessage(R.string.subtitle_picker_import_failed)
+                        ok
+                    }
                 },
+                onDismiss = { pendingExternalChoice = null },
             )
         }
 
@@ -558,6 +535,66 @@ internal fun TrackSubtitlePickerSheet(
                 },
                 onDismiss = { needsCopyPrompt = null },
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ExternalSubtitleChoiceDialog(
+    displayName: String,
+    busy: Boolean,
+    onLink: () -> Unit,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // Keep all actions in one layout: wrapping separate dialog button slots can
+    // position the single cancel button over the taller two-action column.
+    BasicAlertDialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.subtitle_picker_external_mode_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val actionPadding = PaddingValues(8.dp)
+                AppTonalButton(
+                    text = stringResource(R.string.subtitle_picker_link_original),
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = actionPadding,
+                    onClick = onLink,
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.subtitle_picker_import_copy_to_app),
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = actionPadding,
+                    onClick = onCopy,
+                )
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    enabled = !busy,
+                    modifier = Modifier.align(Alignment.End),
+                    onClick = onDismiss,
+                )
+            }
         }
     }
 }

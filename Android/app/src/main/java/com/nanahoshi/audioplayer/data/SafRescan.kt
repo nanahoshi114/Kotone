@@ -163,7 +163,10 @@ private suspend fun LibraryRepository.rebind(changes: Map<TrackEntity, String>) 
         val new = after.getValue(track.id)
         val retain = retainLocalWork(old.workKey, new.workKey, untouched) ||
             (old.workKey != new.workKey && routes[old.workKey]?.size != 1)
-        db.history().adoptIdentity(old, new, track.id, retainWork = retain)
+        db.history().adoptIdentity(
+            old, new, track.id, retainWork = retain,
+            edits = db.subtitleEdits(), search = db.subtitleSearch(),
+        )
     }
 }
 

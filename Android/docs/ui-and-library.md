@@ -16,6 +16,7 @@
 - 播放列表含自建列表及本地收藏的 B 站合集／系列（首次读取来源后开放点击，分别进入 `playlist/{id}` 与 `bilibili/collection/saved/{playlistId}`）：
   - 在线列表成员独立于曲目，禁止本地改名、拖动改序和增删单项，仓储层也会拦截通过自建列表入口删除收藏合集；支持正序、倒序、随机本地浏览与操作排序（不改远端目录缓存或当前队列，多 P 内部保持 P 序号）；多选时隐藏顶部整合集播放及追加按钮。
   - 刷新全部分页成功后事务替换目录；条数与总数不一致或分页空转时自动重读一次，仍不一致展示已读并标注可能不完整，不覆盖已保存完整目录；取消收藏不删曲目、下载或当前队列。
+- 播放页右上角「⋮ → 加入播放列表」位于「稍后听」下方，复用音频库的选择或新建弹层。点击入口时记录已入库曲目的 `trackId`，切歌不改变目标，不改播放队列。试听时禁用，未入库时提示先入库。只提供自建列表；重复选择仅提示，不改顺序与更新时间。
 - 自建播放列表卡片按曲目顺序选取最多 3 个不同作品封面（库内作品按作品根目录、B 站与 YouTube 按视频编号、无归属按曲目编号去重；封面地址与图片内容不参与去重）。
 - 播放页（`NowPlayingScreen`）采用边缘到边缘双径向环境光晕与透明顶栏；点击字幕区或底栏字幕按钮通过 `AnimatedContent` 在封面舞台与嵌入式 `SubtitleReader` 之间原地切换，短屏和横屏也固定显示底部进度条、响应式 5 键播控栏与单行 `PlayerDockAction` 动作栏。主舞台高度不足 `160.dp` 时将字幕语言切换收进字幕菜单；`SleepTimerDialog` 在定时生效时展示剩余倒计时并提供直接取消按钮。
 - 迷你播放条（`MiniPlayer`）支持左右滑动切歌（阈值 `72.dp`）与上滑打开播放页（阈值 `48.dp`），迷你播放条支持屏幕阅读器激活打开播放页。横向跟手位移、弹簧回弹与播放页的封面共享过渡遵循 `LocalReduceMotion`。
@@ -24,6 +25,8 @@
 - 作品与搜索卡片（`WorkCard`）使用 `LazyRow` 横向展示标签，`LabelBadge` 保持单行；音频库使用全胶囊填充 `SearchField`、排序按钮旁的统一筛选按钮（打开分组 `ModalBottomSheet`，无筛选时不常驻占位条，仅在启用条件时于 `CollapsingTop` 顶部展示可逐项移除的汇总胶囊条），B 站及 YouTube 搜索使用全胶囊填充 `SearchField`（在线页附提交按钮）与 `CollapsingTop` 折叠筛选栏（`AppFilterChip` / `DropdownFilterButton`），视觉与组件规范以根目录 [`DESIGN.md`](../../DESIGN.md) 为最高准则。
 
 ## 2. 音频库与作品页
+
+- 音频库非搜索空状态按搜索栏和面包屑下方的实际剩余高度布局。低于 224dp 时隐藏装饰图标，给导入按钮留出实测宽度，提示和清除筛选操作可滚动查看。
 
 - 作品页路由 `library/work/{folderId}` 使用独立 `LibraryViewModel`，不复用音频库列表实例；与在线详情共用 `WorkFileBrowser` 两层布局（在线详情保留图库、试听及缩放大图）。
 - `WorkPageScrollConnection` 协调两层滚动：向下先滚外层到底后再滚文件列表，向上先滚文件列表到顶后再滚外层；文件标题、来源切换和路径栏位于文件 `LazyColumn` 外，进子文件夹仅重置内层位置。
@@ -72,7 +75,7 @@
 - 通过 `PlayerViewModel` 订阅 `subtitleDisplayMode`、`subtitleOffsetMs`、`readerFontScale`、`readerLineSpacing`。使用 `setSubtitleDisplayMode` / `cycleSubtitleDisplayMode`、`adjustSubtitleOffset` / `resetSubtitleOffset` 和对应字号、行距 setter。阅读器与选择器共用应用级 180 ms 写入器；调整只移位已有字幕，不重取网络。写前在事务内核对内容、来源和绑定版本。归零时界面为 0，写入回调为 null，来源偏好存 0，覆盖旧偏移。生成字幕不可用时自动字幕只使用自己的来源偏好，缺省为 0。选择器同时观察当前已解析字幕与 Room，来源变化不依赖数据库刷新。提交时重查绑定、内容与实际来源，不重新请求远程字幕。
 - 阅读器操作：`deleteOriginalSubtitle`、`deleteTranslatedSubtitle`、`unbindSubtitle`、`regenerateSubtitle`。只删除可管理的生成语言或翻译覆盖，不删除外部原件；重新生成仍走准备与确认。桌面锁定前展示 `desktopLockExplanation`；订阅 `desktopLocked`、`showDesktopUnlockHint`，用 `setDesktopLocked`、`dismissDesktopUnlockHint`、`unlockDesktop`。关闭提示不解锁，应用内解锁入口不得依赖提示是否可见。
 - 调音与设置共用持久化的 `channelBalance`（−1 全左、0 居中、+1 全右，绝对值小于 0.02 归零）。PCM 16 位立体声先互换或混合，再衰减对侧，硬件直出或不支持的格式旁路。
-- `ChapterResolver` 为 Japanese ASMR 保留原章节策略及专属物理切分；其他来源从本地文件或可定位的 SAF 描述符读取 ID3 CHAP、Vorbis 章节或 MP4/M4B 的 Nero chpl。按 URI、大小和修改时间在内存缓存最多 32 项，不复制音频。首个读取者取消后，仍在等待的调用方可重新探测。没有手动绑定、生成字幕、平台字幕、库内或同目录字幕时才使用带时间戳的内嵌歌词；关闭字幕不会回退。SYLT 仅支持毫秒时间基。
+- `ChapterResolver` 为 Japanese ASMR 保留原章节策略及专属物理切分；其他来源从本地文件或可定位的 SAF 描述符读取 ID3 CHAP、Vorbis 章节或 MP4/M4B 章节。优先读取有效的 Nero `chpl`，否则读取音轨通过 QuickTime `tref/chap` 引用的文本轨（`text` / `sbtl`）。只按采样表定位到 `mdat` 内的样本，不扫描整个媒体数据区。按 URI、大小和修改时间在内存缓存最多 32 项，不复制音频。首个读取者取消后，仍在等待的调用方可重新探测。没有手动绑定、生成字幕、平台字幕、库内或同目录字幕时才使用带时间戳的内嵌歌词；关闭字幕不会回退。SYLT 支持毫秒时间基，也可在连续 MPEG 帧验证通过后按帧数换算时间。
 - 声道用 `channelMode` / `channelStatus` / `setChannelMode`；循环用 `repeatMode` / `cycleRepeatMode` / `setRepeatMode`，倍速用 `playbackSpeed` / `setPlaybackSpeed`。定时用 `sleepTimerState`、`startSleepMinutes`（分钟）、`startSleepAtTrackEnd`、`startSleepAtChapterEnd`、`cancelSleepTimer`。只有当前章节边界有效才替换现有定时；试听自然结束不取消分钟计时，过期后恢复队列但不自动播放。
 - `addBookmark(note, withSubtitleExcerpt)`、`bookmarksForCurrentItem` 和 `workReturnTarget` 跟随当前队列项；收藏、稍后听在点击时捕获队列项 ID，异步期间切歌丢弃旧操作。脱离曲目关联的 JA 文章按 post ID 回查库内作品。B 站通过 `BiliVideoViewModel.hasSubtitle(track)` 读取分 P 徽标，`bindPartSubtitle(track)` 设置 `bindingTrack`，关闭时调用 `dismissPartSubtitle()`。徽标不主动联网，显式禁用优先，检查手动绑定、生成字幕或本地缓存。库内字幕必须能从本地读出有效字幕行；仅有远程候选标为 REMOTE_UNVERIFIED，不显示为已验证。
 
@@ -166,4 +169,12 @@ Phase 3C（`C09 / C10`）核心与 Compose UI 已全部接入（沿用 Room v27�
 
 ## P03a 与 S04a
 
-播放页调音和设置共享左右平衡。PCM 16 位双声道先执行正常、左右互换或混合，再按平衡值（−1 至 1）衰减对侧，居中不衰减。导入支持 `.m4b`；章节用于跳转和章末定时，内嵌歌词仅作为字幕回退，不据此切分音频。
+播放页调音和设置共享左右平衡。PCM 16 位双声道先执行正常、左右互换或混合，再按平衡值（−1 至 1）衰减对侧，居中不衰减。导入支持 `.m4b`；章节用于跳转和章末定时，不会据此切分音频。内嵌同步歌词仅作字幕回退；若另有无时间戳歌词，字幕页菜单提供「内嵌歌词」独立滚动阅览，沿用字幕字号和行距，无需切换字幕来源。
+
+## v1.8 候选：字幕检索与峰值保护
+
+- 单句修改与导出见[字幕文档](whisper-api.md#本机单句修改)。作品和全库查询先过滤隐藏曲目，按绑定、生成任务、本地副本、同目录字幕及翻译文件状态更新缓存。无法可靠取文件版本的授权 URI 会重读；字幕关闭、授权失效和手动绑定不可读都不返回旧命中。仅检索本地可用内容，不启动在线回退。
+- 检索在本次可见曲目列表中按库顺序分批校验。首批按总限额与单轨限额计算（默认 16 轨，最多 128），未满则每批再校验至多 384 轨。不在 SQL 页中途按命中数截断：候选按曲目 ID、句序返回，按库顺序完成候选批次后才能判断是否已够。无命中仍校验全部可见曲目。点击时独立复核，不复用检索时的可见性或文件状态。
+- 本地文件校验包含设备号、inode、大小、修改时间、状态变化时间和可读性；API 27 起时间精确到文件系统提供的纳秒字段，旧系统保留毫秒修改时间。摘要变化只重建派生索引。手动绑定的本地文件仍在但索引为空时，下一次检索重新读取。索引事务失败则直接查当前本地字幕，恢复后按需重建，不清理源文件、绑定或用户修改。
+- 在未调轴的修改后正文上按 NFKC 和忽略大小写规则建索引。SQL 按曲目和句序号分页取子串候选，复核正文、使用未落盘或已保存的偏移后才计入每轨 5 条、总计 80 条；保留音频库顺序。跳转重查可见性、身份、基准、修改内容与偏移，失效时不盲跳。缓存不可写时回退本地线性查询。
+- 峰值保护默认关闭。开启后停用外部响度增强器；16 位双声道 PCM 依次执行声道模式、平衡、用户增益、左右联动动态压缩和采样峰值限制。阈值 −6 dBFS、柔拐点宽 4 dB、4:1、攻击 2 ms、释放 150 ms、上限 −1 dBFS。非支持输出会提示旁路，响度增强也暂停。该上限约束应用处理后的样本，不代表设备实际音量或听力安全。

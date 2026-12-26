@@ -5,13 +5,36 @@ import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.playback.PlayerClient
 import com.nanahoshi.audioplayer.playback.SeekOrPlayResult
 import com.nanahoshi.audioplayer.playback.SubtitleSource
-import com.nanahoshi.audioplayer.playback.searchSubtitleCues
+import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
 import com.nanahoshi.audioplayer.playback.matchesSubtitleText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Optional, single-query measurements for instrumentation. Never retains search text or paths. */
+internal class SubtitleSearchProfile : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SubtitleSearchProfile>
+
+    private var start = System.nanoTime()
+    var catalogNs = 0L
+    var metadataNs = 0L
+    var validationNs = 0L
+    var candidatesNs = 0L
+    var assemblyNs = 0L
+    var checkedTracks = 0
+    var fallback = false
+
+    fun lap(): Long {
+        val now = System.nanoTime()
+        val elapsed = now - start
+        start = now
+        return elapsed
+    }
+}
 
 data class SubtitleLibraryHit(
     val contentKey: String,
@@ -23,6 +46,10 @@ data class SubtitleLibraryHit(
     val endMs: Long,
     val matchedText: String,
     val secondaryText: String?,
+    val ordinal: Int = -1,
+    val revision: String = "",
+    val editScopeKey: String? = null,
+    val matchedTranslation: Boolean = false,
 )
 
 internal fun Map<Long, FolderEntity>.lineage(folderId: Long?): List<FolderEntity> = buildList {
@@ -55,7 +82,9 @@ class SubtitleSearchRepository(
     private val contentResolver: ContentIdentityResolver,
     private val player: PlayerClient,
     private val hiddenEntries: HiddenWorkEntriesRepository,
+    pendingOffsets: () -> Map<SubtitleOffsetKey, Long> = { emptyMap() },
 ) {
+    private val cache = SubtitleSearchCache(db, subtitles, pendingOffsets)
     private fun visibility() = SubtitleVisibility { hiddenEntries.snapshot(it).tracks }
 
     private suspend fun visibleNow(trackId: Long): Boolean = withContext(Dispatchers.IO) {
@@ -75,32 +104,47 @@ class SubtitleSearchRepository(
         }
         val identities = contentResolver.resolveTracks(tracks)
         val visibility = visibility()
+        val visible = tracks.filter { it.id in identities && visibility.allows(it.id, folders.lineage(it.folderId)) }
+        val profile = currentCoroutineContext()[SubtitleSearchProfile]
+        profile?.let { it.catalogNs = it.lap() }
+        val matches = cache.matches(visible, folders, identities, query, maxPerTrack, maxTotal)
+        profile?.lap()
         val hits = mutableListOf<SubtitleLibraryHit>()
-        for (track in tracks) {
+        assemble@ for (track in visible) {
             currentCoroutineContext().ensureActive()
             val identity = identities[track.id] ?: continue
             val lineage = folders.lineage(track.folderId)
-            if (!visibility.allows(track.id, lineage)) continue
-            val cues = subtitles.loadLocalCuesForSearch(track)
-            val matches = searchSubtitleCues(cues, query)
-            for ((_, cue) in matches.take(maxPerTrack)) {
+            for ((ordinal, cue, revision, scope) in matches[track.id].orEmpty()) {
                 val translated = !matchesSubtitleText(cue.text, query)
                 hits += SubtitleLibraryHit(
                     identity.contentKey, identity.workKey, track.id, track.title,
                     lineage.workTitle(), cue.startMs, cue.endMs,
                     if (translated) cue.translation.orEmpty() else cue.text,
                     if (translated) cue.text else cue.translation,
+                    ordinal, revision, scope, translated,
                 )
-                if (hits.size >= maxTotal) return@withContext hits
+                if (hits.size >= maxTotal) break@assemble
             }
         }
+        profile?.let { it.assemblyNs = it.lap() }
         hits
     }
 
     /** False means the caller should report unavailability, not that a newer tap won. */
     suspend fun jumpToHit(hit: SubtitleLibraryHit): Boolean {
+        val start = withContext(Dispatchers.IO) {
+            val track = db.tracks().getById(hit.trackId) ?: return@withContext null
+            val identity = contentResolver.resolveTracks(listOf(track))[track.id] ?: return@withContext null
+            if (identity.contentKey != hit.contentKey || !visibleNow(track.id)) return@withContext null
+            val loaded = cache.current(track) ?: return@withContext null
+            if (loaded.baseDisplayRevision != hit.revision || loaded.editScopeKey != hit.editScopeKey) return@withContext null
+            val cue = loaded.cues.getOrNull(loaded.displayOrdinals.indexOf(hit.ordinal)) ?: return@withContext null
+            val original = if (hit.matchedTranslation) hit.secondaryText else hit.matchedText
+            val translated = if (hit.matchedTranslation) hit.matchedText else hit.secondaryText
+            cue.startMs.takeIf { cue.text == original && cue.translation == translated }
+        } ?: return false
         val result = player.seekOrPlayAt(
-            hit.startMs,
+            start,
             matches = { it.contentKey == hit.contentKey },
             allowed = { visibleNow(hit.trackId) },
         ) {

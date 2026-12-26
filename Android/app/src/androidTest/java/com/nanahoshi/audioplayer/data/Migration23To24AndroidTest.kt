@@ -24,7 +24,7 @@ class Migration23To24AndroidTest {
         try {
             val seed = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
             try {
-                assertEquals(28, seed.openHelper.writableDatabase.version)
+                assertEquals(29, seed.openHelper.writableDatabase.version)
             } finally {
                 seed.close()
             }
@@ -39,10 +39,10 @@ class Migration23To24AndroidTest {
                 )
             }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_23_24, AppDatabase.MIGRATION_24_25, AppDatabase.MIGRATION_25_26, AppDatabase.MIGRATION_26_27, AppDatabase.MIGRATION_27_28).build()
+                .addMigrations(*AppDatabase.ALL_MIGRATIONS).build()
             try {
                 val sql = migrated.openHelper.writableDatabase
-                assertEquals(28, sql.version)
+                assertEquals(29, sql.version)
 
                 val whisper = checkNotNull(migrated.whisper().get(1))
                 assertEquals("fixture", whisper.fingerprint)
@@ -76,7 +76,7 @@ class Migration23To24AndroidTest {
                 val fresh = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
                 try {
                     val freshSql = fresh.openHelper.writableDatabase
-                    assertEquals(28, freshSql.version)
+                    assertEquals(29, freshSql.version)
                     for (table in listOf("track_subtitles", "whisper_jobs", "translation_jobs")) {
                         assertEquals(table, pragma(freshSql, "table_info", table), pragma(sql, "table_info", table))
                     }

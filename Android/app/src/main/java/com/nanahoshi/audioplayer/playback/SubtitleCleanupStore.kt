@@ -17,6 +17,7 @@ internal suspend fun SubtitleSource.deleteTranslationOverlayInternal(
     file: File,
     blockWhileActive: Boolean,
     row: QueuedTrack? = null,
+    shown: LoadedSubtitles? = null,
 ): SubtitleLanguageDeleteResult =
     withContext(Dispatchers.IO) {
         val expectedDir = File(context.filesDir, "subtitles").canonicalFile
@@ -26,6 +27,16 @@ internal suspend fun SubtitleSource.deleteTranslationOverlayInternal(
             return@withContext SubtitleLanguageDeleteResult.NOT_APPLICABLE
         }
         generatedWriteLock.withLock {
+            // Player requests must identify one matching snapshot. Storage cleanup has neither.
+            if ((row == null) != (shown == null)) return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
+            if (row != null && shown != null) {
+                if (shown.overlayOutputName != canonical.name) return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
+                val (base, name) = withOverlay(row, shown.sourceCues, allowLegacyOverlay = !shown.hasManualBinding)
+                if (name != canonical.name || base != shown.baseDisplayCues ||
+                    (shown.editScopeKey != null &&
+                        shown.editScopeKey != subtitleEditScopeKey(subtitleEditContentKey(row), shown.sourceCues))
+                ) return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
+            }
             val jobsByFilename = db.translations().all().filter { it.generatedFingerprint == null }
                 .groupBy(::translationOverlayName)
             val sources = listOfNotNull(row) + jobsByFilename[canonical.name].orEmpty()
@@ -46,8 +57,23 @@ internal suspend fun SubtitleSource.deleteTranslationOverlayInternal(
             withContext(NonCancellable) {
                 if (!siblings.all { it.delete() }) return@withContext SubtitleLanguageDeleteResult.FAILED
                 if (!canonical.delete()) return@withContext SubtitleLanguageDeleteResult.FAILED
+                val keys = (sources.map { subtitleEditContentKeyFor(it) } +
+                    matchingJobs.mapNotNull { subtitleEditContentKeyForJob(it) }).distinct()
                 db.withTransaction {
                     matchingJobs.forEach { db.translations().deleteInactive(it.id) }
+                    // A content key may have several unrelated subtitle attachments. Never
+                    // discard their manual translations just because one overlay was removed.
+                    for (key in keys) {
+                        // Legacy overlays have no fingerprint. Only trust the validated player's exact scope.
+                        val scope = shown?.editScopeKey?.takeIf { it.substringBeforeLast(':') == "subtitle:$key" }
+                            ?: fingerprint?.let { "subtitle:$key:$it" }
+                        if (scope != null) db.retireSubtitleTranslationEditsForScope(scope, System.currentTimeMillis())
+                        db.invalidateSubtitleSearchForContentKey(key)
+                    }
+                    sources.mapNotNull { it.trackId }.forEach { db.invalidateSubtitleSearchForTrack(it) }
+                    matchingJobs.forEach { job ->
+                        job.trackId?.let { db.invalidateSubtitleSearchForTrack(it) }
+                    }
                 }
                 invalidate()
                 SubtitleLanguageDeleteResult.DELETED
@@ -74,7 +100,9 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
             val scoped = jobs.filterNot { hasSurvivingTrack(listOf(it), effectiveExcludedTrackIds) }
             for ((fingerprint, matchingJobs) in jobs.groupBy { it.fingerprint }) {
                 val file = generatedFile(fingerprint)
-                val canClearFingerprint = file.name != ".json" && file.name !in pending &&
+                // Recovery still needs the completed job to publish the staged payload.
+                if (file.name in pending) continue
+                val canClearFingerprint = file.name != ".json" &&
                     db.whisper().forFingerprint(fingerprint).let { fpJobs ->
                         fpJobs.none { other -> other.status == DownloadStatus.DONE && matchingJobs.none { it.id == other.id } } &&
                             !fingerprintIsActive(fingerprint, fpJobs) &&
@@ -85,6 +113,8 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
                 } else if (!file.exists() || (file.isFile && file.delete())) {
                     db.whisper().deleteDoneForFingerprint(fingerprint)
                     db.translations().deleteInactiveForFingerprint(fingerprint)
+                    db.deleteSubtitleCueEditScope(generatedEditScopeKey(fingerprint))
+                    matchingJobs.mapNotNull { it.trackId }.distinct().forEach { db.invalidateSubtitleSearchForTrack(it) }
                 }
             }
 
@@ -96,13 +126,22 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
                 usesUrl && hasOtherRemoteUrlExcluding(url, effectiveExcludedTrackIds)
             }
             val bili = removalBiliIdentity(row)
-            removalOverlayBases(removable, bili).flatMap { overlayVersions(it) }.distinct()
-                .filter { it.name !in pending }.forEach { it.delete() }
+            val deletedOverlay = removalOverlayBases(removable, bili).flatMap { overlayVersions(it) }.distinct()
+                .filter { it.name !in pending && it.delete() }
             removable.mapNotNull { it.trackId }.distinct().forEach { db.translations().deleteInactiveForTrack(it) }
             removable.mapNotNull { it.overlayIdentity() }.filter { it.isNotBlank() }.distinct().forEach {
                 if (!hasOtherRemoteUrlExcluding(it, effectiveExcludedTrackIds)) db.translations().deleteInactiveForUrl(it)
             }
             if (bili != null) db.translations().deleteInactiveForBili(bili.first, bili.second)
+            if (deletedOverlay.isNotEmpty()) {
+                // Removing generated files is not permission to erase manual attachment edits.
+                removable.map { subtitleEditContentKeyFor(it) }.distinct()
+                    .forEach { db.invalidateSubtitleSearchForContentKey(it) }
+                removable.mapNotNull { it.trackId?.takeIf { id -> id > 0L } }.distinct()
+                    .forEach { db.invalidateSubtitleSearchForTrack(it) }
+                db.invalidateSubtitleSearchForTrack(input.trackId)
+                db.invalidateSubtitleSearchForTrack(row.trackId)
+            }
         }
     }
 

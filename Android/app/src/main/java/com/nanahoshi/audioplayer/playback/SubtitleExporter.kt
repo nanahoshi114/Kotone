@@ -50,22 +50,46 @@ fun formatSubtitlesForExport(
             }
         }
         SubtitleExportFormat.LRC -> buildString {
-            for (cue in cues) {
-                val ms = cue.startMs.coerceAtLeast(0L)
-                val stamp = String.format(Locale.ROOT, "[%02d:%02d.%02d]", ms / 60000, ms / 1000 % 60, ms % 1000 / 10)
+            val blocks = cues.mapNotNull { cue ->
+                val lines = mutableListOf<String>()
                 fun emit(text: String) {
                     val line = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
-                    if (line.isNotEmpty()) append(stamp).append(line).append('\n')
+                    if (line.isNotEmpty()) lines += line
                 }
                 if (mode == SubtitleDisplayMode.BILINGUAL) {
                     emit(cue.text)
                     val translation = cue.translation?.trim().orEmpty()
                     if (translation.isNotEmpty() && translation != cue.text.trim()) emit(translation)
                 } else emit(cue.line(mode))
+                if (lines.isEmpty()) null else LrcCueBlock(cue.startMs.coerceAtLeast(0L), lines)
+            }
+            val hasCollision = blocks.map { it.ms / 10 }.toSet().size != blocks.size
+            if (!hasCollision) {
+                for (block in blocks) {
+                    val stamp = String.format(
+                        Locale.ROOT, "[%02d:%02d.%02d]",
+                        block.ms / 60000, block.ms / 1000 % 60, block.ms % 1000 / 10,
+                    )
+                    for (line in block.lines) append(stamp).append(line).append('\n')
+                }
+            } else {
+                var previousMs: Long? = null
+                for (block in blocks) {
+                    var ms = block.ms
+                    previousMs?.let { previous -> if (ms <= previous) ms = previous + 1L }
+                    previousMs = ms
+                    val stamp = String.format(
+                        Locale.ROOT, "[%02d:%02d.%03d]",
+                        ms / 60000, ms / 1000 % 60, ms % 1000,
+                    )
+                    for (line in block.lines) append(stamp).append(line).append('\n')
+                }
             }
         }
     }
 }
+
+private data class LrcCueBlock(val ms: Long, val lines: List<String>)
 
 private fun srtTime(ms: Long): String = String.format(
     Locale.ROOT, "%02d:%02d:%02d,%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000,

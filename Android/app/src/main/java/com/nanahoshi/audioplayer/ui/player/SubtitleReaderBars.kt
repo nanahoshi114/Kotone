@@ -311,6 +311,8 @@ internal fun SubtitleActionCluster(
     languageOption: (@Composable () -> Unit)? = null,
     showExportOption: Boolean = false,
     onExportSubtitles: () -> Unit = {},
+    showEmbeddedLyricsOption: Boolean = false,
+    onOpenEmbeddedLyrics: () -> Unit = {},
 ) {
     val compactPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
     when {
@@ -347,6 +349,15 @@ internal fun SubtitleActionCluster(
             }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
                 languageOption?.invoke()
+                if (showEmbeddedLyricsOption) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_embedded_lyrics)) },
+                        onClick = {
+                            onDismissMenu()
+                            onOpenEmbeddedLyrics()
+                        },
+                    )
+                }
                 if (showSearchOption) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.subtitle_search_title)) },

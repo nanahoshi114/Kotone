@@ -466,6 +466,9 @@ class LibraryRepository(
 
     suspend fun deletePlaylist(id: Long) = playlistOps.deletePlaylist(id)
 
+    internal suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long): Boolean =
+        playlistOps.addTrackToPlaylist(playlistId, trackId)
+
     suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) =
         playlistOps.addTracksToPlaylist(playlistId, trackIds)
 

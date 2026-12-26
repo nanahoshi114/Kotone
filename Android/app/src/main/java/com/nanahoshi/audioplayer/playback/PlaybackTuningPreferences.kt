@@ -16,6 +16,7 @@ data class PlaybackTuning(
     val pauseRewindSeconds: Int = 5,
     val seekStepSeconds: Int = 10,
     val channelBalance: Float = 0f,
+    val peakProtection: Boolean = false,
 ) {
     internal fun bounded() = copy(
         channelBalance = boundedBalance(channelBalance),
@@ -35,6 +36,7 @@ class PlaybackTuningPreferences(context: Context) {
             prefs.getInt("seconds", pauseRewindSeconds),
             prefs.getInt("seek_step_seconds", seekStepSeconds),
             prefs.getFloat("balance", channelBalance),
+            prefs.getBoolean("peak_protection", peakProtection),
         ).bounded()
     })
     val state = current.state
@@ -44,6 +46,7 @@ class PlaybackTuningPreferences(context: Context) {
         val next = current.value.change().bounded()
         prefs.edit().putBoolean("boost", next.loudnessBoostEnabled)
             .putFloat("balance", next.channelBalance)
+            .putBoolean("peak_protection", next.peakProtection)
             .putInt("gain_mb", next.loudnessBoostLevelMb)
             .putBoolean("rewind", next.pauseRewindEnabled)
             .putInt("seconds", next.pauseRewindSeconds)
@@ -51,6 +54,7 @@ class PlaybackTuningPreferences(context: Context) {
         current.set(next)
     }
 
+    fun setPeakProtection(enabled: Boolean) = update { copy(peakProtection = enabled) }
     fun setChannelBalance(value: Float) = update { copy(channelBalance = value) }
     fun setLoudnessBoostEnabled(enabled: Boolean) = update { copy(loudnessBoostEnabled = enabled) }
     fun setLoudnessBoostLevelMb(levelMb: Int) = update { copy(loudnessBoostLevelMb = levelMb) }

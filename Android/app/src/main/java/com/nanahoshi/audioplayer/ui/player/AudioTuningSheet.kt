@@ -88,6 +88,7 @@ internal fun AudioTuningSheet(
     onClearAbLoop: () -> Unit = {},
     playbackTuning: PlaybackTuning = PlaybackTuning(),
     onBalanceChange: (Float) -> Unit = {},
+    onPeakProtectionChange: (Boolean) -> Unit = {},
     onLoudnessBoostEnabledChange: (Boolean) -> Unit = {},
     onLoudnessBoostLevelMbChange: (Int) -> Unit = {},
     onPauseRewindEnabledChange: (Boolean) -> Unit = {},
@@ -195,7 +196,25 @@ internal fun AudioTuningSheet(
                 }
             }
             BalanceControls(playbackTuning.channelBalance, onBalanceChange)
-            if ((channelMode != ChannelMode.NORMAL || playbackTuning.channelBalance != 0f) && channelStatus == ChannelStatus.BYPASSED) {
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(playbackTuning.peakProtection, role = Role.Switch, onValueChange = onPeakProtectionChange),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(stringResource(R.string.player_peak_protection), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(R.string.player_peak_protection_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = playbackTuning.peakProtection, onCheckedChange = null)
+            }
+            val needsPcm = channelMode != ChannelMode.NORMAL || playbackTuning.channelBalance != 0f ||
+                playbackTuning.peakProtection
+            if (needsPcm && channelStatus == ChannelStatus.BYPASSED) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -213,7 +232,10 @@ internal fun AudioTuningSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = stringResource(R.string.player_channel_bypassed_notice),
+                            text = stringResource(
+                                if (playbackTuning.peakProtection) R.string.player_peak_bypassed
+                                else R.string.player_channel_bypassed_notice,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

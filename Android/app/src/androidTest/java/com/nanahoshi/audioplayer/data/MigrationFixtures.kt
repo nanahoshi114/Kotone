@@ -3,7 +3,7 @@ package com.nanahoshi.audioplayer.data
 import android.database.sqlite.SQLiteDatabase
 
 /**
- * 把当前 v28 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
+ * 把当前 v29 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
  *
  * Android API 24–33 的 SQLite 不支持 `ALTER TABLE ... DROP COLUMN`（需要 3.35+），
  * 因此这里用「新建旧表 → 复制共有列 → 删除新表 → 改名」的方式逆向重建，
@@ -147,7 +147,14 @@ private fun SQLiteDatabase.rebuild(
     indexes.forEach { execSQL(it) }
 }
 
+internal fun SQLiteDatabase.removeV29SchemaChanges() {
+    execSQL("DROP TABLE IF EXISTS subtitle_search_cues")
+    execSQL("DROP TABLE IF EXISTS subtitle_search_tracks")
+    execSQL("DROP TABLE IF EXISTS subtitle_cue_edits")
+}
+
 internal fun SQLiteDatabase.removeV28SchemaChanges() {
+    removeV29SchemaChanges()
     val columns = linkedMapOf(
         "id" to "INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL",
         "parentId" to "INTEGER", "name" to "TEXT NOT NULL", "position" to "INTEGER NOT NULL",

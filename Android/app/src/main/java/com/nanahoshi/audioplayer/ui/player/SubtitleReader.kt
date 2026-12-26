@@ -32,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -142,6 +143,7 @@ import com.nanahoshi.audioplayer.data.TaskKind
 import com.nanahoshi.audioplayer.data.TaskProgressSnapshot
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
+import com.nanahoshi.audioplayer.data.db.SubtitleCueEditEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
@@ -149,6 +151,7 @@ import com.nanahoshi.audioplayer.data.fraction
 import com.nanahoshi.audioplayer.japaneseasmr.JapaneseAsmrClient
 import com.nanahoshi.audioplayer.text.PersistedErrors
 import com.nanahoshi.audioplayer.playback.SubtitleCue
+import com.nanahoshi.audioplayer.playback.displayedEmbeddedLyrics
 import com.nanahoshi.audioplayer.playback.hasTranslation
 import com.nanahoshi.audioplayer.playback.indexAt
 import com.nanahoshi.audioplayer.playback.line
@@ -208,6 +211,7 @@ internal fun SubtitleReader(
     canTranslate: Boolean,
     readerFontScale: Float = 1f,
     readerLineSpacing: Float = 1f,
+    embeddedPlainLyrics: String? = null,
     onReaderFontScale: (Float) -> Unit = {},
     onReaderLineSpacing: (Float) -> Unit = {},
     canAdjustOffset: Boolean = false,
@@ -246,6 +250,15 @@ internal fun SubtitleReader(
     emptyNotice: String? = null,
     emptyErrorNotice: String? = null,
     onExportSubtitles: (() -> Unit)? = null,
+    baseCueCount: Int = cues.size,
+    displayOrdinals: List<Int> = cues.indices.toList(),
+    editedOrdinals: Set<Int> = emptySet(),
+    editScopeKey: String? = null,
+    editRevision: String? = null,
+    unmatchedEdits: List<SubtitleCueEditEntity> = emptyList(),
+    onSaveCueEdit: (Int, String?, String?) -> Unit = { _, _, _ -> },
+    onResetCueEdit: (Int) -> Unit = {},
+    onDeleteUnmatchedEdit: (Long) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val listState = key(mediaId) { rememberLazyListState() }
@@ -256,12 +269,27 @@ internal fun SubtitleReader(
     var placed by remember(mediaId) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var styleDialog by remember(mediaId) { mutableStateOf(false) }
+    var embeddedLyricsDialog by remember(mediaId) { mutableStateOf(false) }
     var manageDialog by remember(mediaId) { mutableStateOf(false) }
     var offsetBarExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
     var searchExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(mediaId) { mutableStateOf("") }
     var matchCursor by remember(mediaId) { mutableIntStateOf(0) }
-    var lineActionIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
+    var lineActionIndex by remember(mediaId, editScopeKey, editRevision, displayOrdinals) { mutableStateOf<Int?>(null) }
+    // Scope the saved-state slots too: rememberSaveable inputs alone reset live state,
+    // but do not validate a restored draft against a different track or base revision.
+    var editOrdinal by key(mediaId, editScopeKey, editRevision) {
+        rememberSaveable { mutableIntStateOf(-1) }
+    }
+    var editField by key(mediaId, editScopeKey, editRevision) {
+        rememberSaveable { mutableStateOf("") }
+    }
+    var editDraft by key(mediaId, editScopeKey, editRevision) {
+        rememberSaveable { mutableStateOf("") }
+    }
+    var unmatchedDialog by key(mediaId, editScopeKey, editRevision) {
+        rememberSaveable { mutableStateOf(false) }
+    }
     var clipAnchorIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
     var clipEndIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
     var pendingClipBookmark by remember(mediaId) { mutableStateOf<List<SubtitleCue>?>(null) }
@@ -339,8 +367,9 @@ internal fun SubtitleReader(
     val chineseLabel = stringResource(R.string.player_chinese)
     val bilingualLabel = stringResource(R.string.player_bilingual)
     val languageInMenu = embedded && compactEmbedded && hasTranslation
+    val hasEmbeddedLyrics = displayedEmbeddedLyrics(embeddedPlainLyrics) != null
     val hasManageActions = regenerateAllowed || hasManualBinding || canDeleteChinese || canDeleteOriginal || canDelete
-    val hasMenu = languageInMenu || canSelectSubtitle || canAdjustOffset || cues.isNotEmpty() ||
+    val hasMenu = languageInMenu || hasEmbeddedLyrics || canSelectSubtitle || canAdjustOffset || cues.isNotEmpty() ||
         onExportSubtitles != null || hasManageActions
     val currentModeLabel = when (effectiveMode) {
         SubtitleDisplayMode.ORIGINAL -> originalLabel
@@ -352,6 +381,23 @@ internal fun SubtitleReader(
         SubtitleDisplayMode.TRANSLATED -> SubtitleDisplayMode.BILINGUAL
         SubtitleDisplayMode.BILINGUAL -> SubtitleDisplayMode.ORIGINAL
     }
+    val sharedGeneratedEdits = editScopeKey?.startsWith("generated:") == true
+    val unmatchedEntryDesc = stringResource(R.string.a11y_subtitle_unmatched_edits)
+    val resetEditDesc = stringResource(R.string.a11y_subtitle_reset_edit)
+    val editedBadgeDesc = stringResource(R.string.a11y_subtitle_edited_badge)
+    fun ordinalAt(index: Int): Int = displayOrdinals.getOrNull(index) ?: index
+    fun openCueEdit(index: Int, original: Boolean) {
+        val cue = cues.getOrNull(index) ?: return
+        val ordinal = ordinalAt(index)
+        if (ordinal !in 0 until baseCueCount) return
+        lineActionIndex = null
+        editOrdinal = ordinal
+        editField = if (original) "original" else "translation"
+        editDraft = if (original) cue.text else cue.translation.orEmpty()
+    }
+    LaunchedEffect(unmatchedEdits.isEmpty()) {
+        if (unmatchedEdits.isEmpty()) unmatchedDialog = false
+    }
     if (styleDialog) {
         ReaderStyleDialog(
             fontScale = readerFontScale,
@@ -360,6 +406,16 @@ internal fun SubtitleReader(
             onLineSpacingChange = onReaderLineSpacing,
             onDismiss = { styleDialog = false },
         )
+    }
+    displayedEmbeddedLyrics(embeddedPlainLyrics)?.let { lyricsText ->
+        if (embeddedLyricsDialog) {
+            EmbeddedLyricsDialog(
+                lyrics = lyricsText,
+                fontScale = readerFontScale,
+                lineSpacing = readerLineSpacing,
+                onDismiss = { embeddedLyricsDialog = false },
+            )
+        }
     }
     if (manageDialog && hasManageActions) {
         SubtitleManageDialog(
@@ -378,8 +434,20 @@ internal fun SubtitleReader(
             onExport = onExportSubtitles,
         )
     }
+    if (editOrdinal in 0 until baseCueCount && editField.isNotEmpty()) {
+        CueEditDialog(
+            editOrdinal, editField, editDraft, cues.getOrNull(displayOrdinals.indexOf(editOrdinal)),
+            trackDurationMs, sharedGeneratedEdits, onChange = { editDraft = it }, onSaveCueEdit = onSaveCueEdit,
+            onDismiss = { editOrdinal = -1; editField = ""; editDraft = "" },
+        )
+    }
+    if (unmatchedDialog) {
+        UnmatchedEditsDialog(unmatchedEdits, trackDurationMs, onDeleteUnmatchedEdit) { unmatchedDialog = false }
+    }
     lineActionIndex?.takeIf { it in cues.indices }?.let { idx ->
         val cue = cues[idx]
+        val ordinal = ordinalAt(idx)
+        val rowEdited = ordinal in editedOrdinals
         val cueStartMs = cue.startMs.coerceAtLeast(0L)
         val resolvedEndMs = resolveCueEndMs(cue.endMs, cueStartMs, trackDurationMs)
         AlertDialog(
@@ -387,7 +455,10 @@ internal fun SubtitleReader(
             title = { Text(stringResource(R.string.subtitle_line_action_title)) },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -397,6 +468,37 @@ internal fun SubtitleReader(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (sharedGeneratedEdits) {
+                        Text(
+                            text = stringResource(R.string.subtitle_edit_generated_shared_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    AppTonalButton(
+                        text = stringResource(R.string.subtitle_line_edit_original),
+                        enabled = editScopeKey != null,
+                        onClick = { openCueEdit(idx, original = true) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.subtitle_line_edit_translation),
+                        enabled = editScopeKey != null,
+                        onClick = { openCueEdit(idx, original = false) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (rowEdited) {
+                        AppOutlinedButton(
+                            text = stringResource(R.string.subtitle_line_restore),
+                            onClick = {
+                                lineActionIndex = null
+                                onResetCueEdit(ordinal)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = resetEditDesc },
+                        )
+                    }
                     AppTonalButton(
                         text = stringResource(R.string.subtitle_line_bookmark),
                         onClick = {
@@ -431,6 +533,18 @@ internal fun SubtitleReader(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (unmatchedEdits.isNotEmpty()) {
+                        AppOutlinedButton(
+                            text = stringResource(R.string.subtitle_unmatched_entry, unmatchedEdits.size),
+                            onClick = {
+                                lineActionIndex = null
+                                unmatchedDialog = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = unmatchedEntryDesc },
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -555,7 +669,7 @@ internal fun SubtitleReader(
                     canSelectSubtitle = canSelectSubtitle,
                     canAdjustOffset = canAdjustOffset,
                     showSearchOption = cues.isNotEmpty(),
-                    showStyleOption = cues.isNotEmpty(),
+                    showStyleOption = cues.isNotEmpty() || hasEmbeddedLyrics,
                     hasManageActions = hasManageActions,
                     onSelectSubtitle = onSelectSubtitle,
                     onToggleSearch = ::toggleSearchBar,
@@ -564,6 +678,8 @@ internal fun SubtitleReader(
                     onOpenManageDialog = { manageDialog = true },
                     showExportOption = onExportSubtitles != null,
                     onExportSubtitles = { onExportSubtitles?.invoke() },
+                    showEmbeddedLyricsOption = hasEmbeddedLyrics,
+                    onOpenEmbeddedLyrics = { embeddedLyricsDialog = true },
                     languageOption = if (languageInMenu) {
                         {
                             DropdownMenuItem(
@@ -626,7 +742,7 @@ internal fun SubtitleReader(
                         canSelectSubtitle = canSelectSubtitle,
                         canAdjustOffset = canAdjustOffset,
                         showSearchOption = cues.isNotEmpty(),
-                        showStyleOption = cues.isNotEmpty(),
+                        showStyleOption = cues.isNotEmpty() || hasEmbeddedLyrics,
                         hasManageActions = hasManageActions,
                         onSelectSubtitle = onSelectSubtitle,
                         onToggleSearch = ::toggleSearchBar,
@@ -635,9 +751,50 @@ internal fun SubtitleReader(
                         onOpenManageDialog = { manageDialog = true },
                         showExportOption = onExportSubtitles != null,
                         onExportSubtitles = { onExportSubtitles?.invoke() },
+                        showEmbeddedLyricsOption = hasEmbeddedLyrics,
+                        onOpenEmbeddedLyrics = { embeddedLyricsDialog = true },
                     )
                 },
             )
+        }
+        if (unmatchedEdits.isNotEmpty()) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compactEmbedded) 8.dp else 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.subtitle_unmatched_entry, unmatchedEdits.size),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppTextButton(
+                        text = stringResource(R.string.subtitle_unmatched_view),
+                        onClick = { unmatchedDialog = true },
+                        modifier = Modifier.semantics {
+                            contentDescription = unmatchedEntryDesc
+                        },
+                    )
+                }
+            }
         }
         if (hasTranslation && !languageInMenu) {
             SegmentedTabBar(
@@ -928,6 +1085,8 @@ internal fun SubtitleReader(
                         val current = index == active
                         val isClipSelected = clipRange != null && index in clipRange
                         val isFocusedMatch = focusedMatchCueIndex == index
+                        val rowOrdinal = ordinalAt(index)
+                        val rowEdited = rowOrdinal in editedOrdinals
                         val color by animateColorAsState(
                             targetValue = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                             animationSpec = if (reduce) snap() else tween(Motion.medium, easing = Motion.enter),
@@ -969,6 +1128,22 @@ internal fun SubtitleReader(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                         ) {
+                            if (rowEdited) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = editedBadgeDesc
+                                    },
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.subtitle_edit_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             if (showBilingualPair) {
                                 Text(
                                     text = if (activeSearchQuery.isNotEmpty()) {

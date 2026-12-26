@@ -90,24 +90,51 @@ internal suspend fun SubtitleSource.resolveOffset(
     }
     val offset = resolvedOffset(key?.let { db.history().offset(it.contentKey, source)?.offsetMs },
         loaded.sourceKind, binding)
-    return loaded.copy(offsetKey = key).withOffset(offset)
+    val scope = loaded.generatedFingerprint?.let(::generatedEditScopeKey)
+        ?: subtitleEditContentKey(row).takeUnless { it.startsWith("queue:") }
+            ?.let { subtitleEditScopeKey(it, loaded.sourceCues) }
+        ?: return loaded.copy(offsetKey = key).withOffset(offset)
+    val revision = loaded.baseDisplayRevision
+    val projection = applyCueEdits(loaded.unshiftedCues, db.subtitleEdits().forScope(scope), revision)
+    return loaded.copy(
+        offsetKey = key,
+        editScopeKey = scope,
+        baseDisplayRevision = revision,
+        editedCues = projection.cues,
+        editedOrdinals = projection.editedOrdinals,
+        unmatchedEdits = projection.unmatched,
+        displayOrdinals = projection.cues.indices.toList(),
+    ).withOffset(offset)
 }
 
 internal fun resolvedOffset(saved: Long?, kind: SubtitleSourceKind, binding: TrackSubtitleBindingEntity?) =
     saved ?: binding?.takeIf { it.kind == kind.name }?.offsetMs ?: 0L
 
-internal fun LoadedSubtitles.withOffset(offset: Long) =
-    copy(cues = offsetCues(unshiftedCues, offset), appliedOffsetMs = offset)
+internal fun LoadedSubtitles.withOffset(offset: Long): LoadedSubtitles {
+    val result = offsetCuesWithOrdinals(editedCues, offset)
+    return copy(cues = result.cues, appliedOffsetMs = offset, displayOrdinals = result.ordinals)
+}
 
-internal fun offsetCues(cues: List<SubtitleCue>, offset: Long): List<SubtitleCue> {
-    if (offset == 0L) return cues
+internal data class OffsetCuesResult(val cues: List<SubtitleCue>, val ordinals: List<Int>)
+
+internal fun offsetCuesWithOrdinals(cues: List<SubtitleCue>, offset: Long): OffsetCuesResult {
+    if (offset == 0L) return OffsetCuesResult(cues, cues.indices.toList())
     fun shifted(time: Long) = (time.coerceIn(0L, Long.MAX_VALUE - offset.coerceAtLeast(0)) + offset).coerceAtLeast(0L)
-    return cues.mapNotNull { cue ->
+    val result = mutableListOf<SubtitleCue>()
+    val ordinals = mutableListOf<Int>()
+    cues.forEachIndexed { index, cue ->
         val start = shifted(cue.startMs)
         val end = if (cue.endMs == Long.MAX_VALUE) Long.MAX_VALUE else shifted(cue.endMs)
-        if (end > start) cue.copy(startMs = start, endMs = end) else null
+        if (end > start) {
+            result += cue.copy(startMs = start, endMs = end)
+            ordinals += index
+        }
     }
+    return OffsetCuesResult(result, ordinals)
 }
+
+internal fun offsetCues(cues: List<SubtitleCue>, offset: Long): List<SubtitleCue> =
+    offsetCuesWithOrdinals(cues, offset).cues
 
 internal suspend fun SubtitleSource.bilibiliCues(track: TrackEntity): TrackSubtitles {
     val bvid = track.bvid ?: return TrackSubtitles(emptyList())

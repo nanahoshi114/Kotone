@@ -31,6 +31,22 @@ class StereoChannelAudioProcessorTest {
         return List(buffer.remaining()) { buffer.get().toInt() and 255 }
     }
 
+    @Test fun protectedGainIsLinkedAcrossSplitFramesAndOffRestoresBypass() {
+        val p = processor()
+        val tuning = PlaybackTuning(peakProtection = true, loudnessBoostEnabled = true, loudnessBoostLevelMb = 1200)
+        p.applyTuning(tuning)
+        assertTrue(p.feed(0, 64, 0).isEmpty())
+        val bytes = p.feed(32)
+        val left = bytes[0] + 256 * bytes[1]
+        val right = bytes[2] + 256 * bytes[3]
+        assertEquals(29204, left)
+        assertEquals(left, 2 * right)
+        p.applyTuning(tuning.copy(peakProtection = false))
+        assertEquals(listOf(0, 64, 0, 32), p.feed(0, 64, 0, 32))
+        p.applyTuning(tuning.copy(channelBalance = -1f))
+        assertEquals(listOf(0, 0), p.feed(255, 127, 255, 127).takeLast(2))
+    }
+
     @Test fun preservesOrderAndReassemblesResidualFramesAcrossSlices() {
         val p = processor()
         assertEquals(listOf(1, 2, 3, 4), p.feed(1, 2, 3, 4))

@@ -18,7 +18,7 @@ internal class ChapterResolver(
     suspend fun resolve(row: QueuedTrack?): List<JaChapter> {
         if (row == null) return emptyList()
         if (row.source == TrackSource.JAPANESE_ASMR) return ja.resolve(row)
-        return normalizeChapters(EmbeddedTags.load(context, row.embeddedPath(context)).chapters, row.durationMs)
+        return normalizeChapters(EmbeddedTags.load(context, row.embeddedPath(context), row.durationMs).chapters, row.durationMs)
     }
 }
 

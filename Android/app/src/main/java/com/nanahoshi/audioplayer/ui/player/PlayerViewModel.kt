@@ -11,6 +11,11 @@ import com.nanahoshi.audioplayer.playback.writeSubtitleShareFile
 import com.nanahoshi.audioplayer.playback.TrialSessionState
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
 import com.nanahoshi.audioplayer.playback.SubtitleCue
+import com.nanahoshi.audioplayer.playback.CueEditFailure
+import com.nanahoshi.audioplayer.playback.saveCueEdit
+import com.nanahoshi.audioplayer.playback.resetCueEdit
+import com.nanahoshi.audioplayer.playback.deleteUnmatchedCueEdit
+import com.nanahoshi.audioplayer.playback.CueEditResult
 import com.nanahoshi.audioplayer.playback.line
 import com.nanahoshi.audioplayer.playback.resolveCueEndMs
 import com.nanahoshi.audioplayer.playback.ChannelMode
@@ -58,6 +63,9 @@ import com.nanahoshi.audioplayer.data.matchesFailedWhisper
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.japaneseasmr.JaChapter
 import com.nanahoshi.audioplayer.playback.ChapterResolver
+import com.nanahoshi.audioplayer.playback.EmbeddedTags
+import com.nanahoshi.audioplayer.playback.displayedEmbeddedLyrics
+import com.nanahoshi.audioplayer.playback.embeddedPath
 import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.playback.PlayingBiliCollection
 import com.nanahoshi.audioplayer.playback.PlayingBiliVideo
@@ -98,6 +106,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val chapters: List<JaChapter>,
     )
 
+    private data class EmbeddedLyricsMatch(
+        val queueItemId: Long,
+        val lyrics: String?,
+    )
+
     private val graph = app.graph()
 
     suspend fun searchLibrarySubtitles(query: String, workFolderId: Long? = null): List<SubtitleLibraryHit> =
@@ -111,6 +124,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     val state = graph.player.state
     val queue = graph.library.observeQueue()
+    val editablePlaylists = graph.library.observePlaylists()
     val client = graph.player
     val abLoopState = client.abLoopState
     val bedtimeAnchor = client.bedtimeAnchor
@@ -181,7 +195,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, sharing, 0L)
 
     val canExportSubtitles: StateFlow<Boolean> = combine(currentQueueItemId, subtitles) { id, snapshot ->
-        !snapshot.forItem(id)?.unshiftedCues.isNullOrEmpty()
+        !snapshot.forItem(id)?.editedCues.isNullOrEmpty()
     }.stateIn(viewModelScope, sharing, false)
 
     fun buildSubtitleExportSnapshot(): SubtitleExportSnapshot? {
@@ -256,6 +270,51 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun adjustSubtitleOffset(deltaMs: Long) = graph.currentSubtitles.nudgeOffset(state.value.queueItemId, deltaMs)
     fun resetSubtitleOffset() = graph.currentSubtitles.resetOffset(state.value.queueItemId)
+
+    private fun applyCueEdit(
+        id: Long,
+        shown: LoadedSubtitles,
+        operation: suspend (QueuedTrack, LoadedSubtitles) -> CueEditResult,
+    ) {
+        graph.launchGuarded(viewModelScope, R.string.subtitle_edit_save_failed) {
+            val row = currentRow() ?: return@launchGuarded
+            if (row.queueItemId != id || state.value.queueItemId != id) return@launchGuarded
+            val loaded = subtitles.value.forItem(id)
+                ?: return@launchGuarded graph.show(R.string.subtitle_edit_unavailable)
+            if (shown.editScopeKey != loaded.editScopeKey || shown.baseDisplayRevision != loaded.baseDisplayRevision ||
+                shown.offsetKey != loaded.offsetKey || shown.sourceKind != loaded.sourceKind
+            ) return@launchGuarded graph.show(R.string.subtitle_edit_stale)
+            when (val result = operation(row, shown)) {
+                is CueEditResult.Success -> {
+                    if (state.value.queueItemId == id) {
+                        graph.currentSubtitles.applyLocalEdit(id, result.loaded)
+                    }
+                }
+                is CueEditResult.Failure -> graph.show(
+                    when (result.reason) {
+                        CueEditFailure.EMPTY_ORIGINAL -> R.string.subtitle_edit_original_required
+                        CueEditFailure.STALE_SOURCE -> R.string.subtitle_edit_stale
+                        CueEditFailure.TARGET_NOT_FOUND -> R.string.subtitle_edit_unavailable
+                        CueEditFailure.SAVE_FAILED -> R.string.subtitle_edit_save_failed
+                    },
+                )
+            }
+        }
+    }
+
+    fun saveSubtitleCueEdit(id: Long, shown: LoadedSubtitles, ordinal: Int, editedText: String?, editedTranslation: String?) {
+        applyCueEdit(id, shown) { row, loaded ->
+            graph.subtitles.saveCueEdit(row, loaded, ordinal, editedText, editedTranslation)
+        }
+    }
+
+    fun resetSubtitleCueEdit(id: Long, shown: LoadedSubtitles, ordinal: Int) {
+        applyCueEdit(id, shown) { row, loaded -> graph.subtitles.resetCueEdit(row, loaded, ordinal) }
+    }
+
+    fun deleteUnmatchedSubtitleEdit(id: Long, shown: LoadedSubtitles, editId: Long) {
+        applyCueEdit(id, shown) { row, loaded -> graph.subtitles.deleteUnmatchedCueEdit(row, loaded, editId) }
+    }
     val readerFontScale = display.readerFontScale
     val readerLineSpacing = display.readerLineSpacing
     fun setReaderFontScale(scale: Float) = display.setReaderFontScale(scale)
@@ -264,11 +323,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteOriginalSubtitle() = deleteReaderLanguage(SubtitleLanguageDelete.ORIGINAL)
     fun deleteTranslatedSubtitle() = deleteReaderLanguage(SubtitleLanguageDelete.CHINESE)
     private fun deleteReaderLanguage(language: SubtitleLanguageDelete) {
-        val loaded = subtitles.value.forItem(state.value.queueItemId) ?: return
+        val id = state.value.queueItemId
+        val loaded = subtitles.value.forItem(id) ?: return
         if (trialSession.value != null || loaded.disabledByUser) return
         if (loaded.generatedFingerprint == null &&
             (language != SubtitleLanguageDelete.CHINESE || loaded.overlayOutputName == null)) return
-        deleteSubtitleLanguage(loaded.generatedFingerprint, loaded.overlayOutputName, language)
+        deleteSubtitleLanguage(id, loaded, language)
     }
 
     fun unbindSubtitle() {
@@ -308,6 +368,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     val playbackTuning = client.playbackTuning
     fun setChannelBalance(value: Float) = client.setChannelBalance(value)
+    fun setPeakProtection(value: Boolean) = client.setPeakProtection(value)
     fun setLoudnessBoostEnabled(value: Boolean) = client.setLoudnessBoostEnabled(value)
     fun setLoudnessBoostLevelMb(value: Int) = client.setLoudnessBoostLevelMb(value)
     fun setPauseRewindEnabled(value: Boolean) = client.setPauseRewindEnabled(value)
@@ -486,6 +547,22 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     internal val chapters: StateFlow<List<JaChapter>> = combine(currentQueueItemId, chapterMatches) { id, matches ->
         matches?.takeIf { it.queueItemId == id }?.chapters.orEmpty()
     }.stateIn(viewModelScope, whisperSharing, emptyList())
+
+    private val embeddedLyricsMatches = currentTrackFlow.mapLatest { row ->
+        if (row == null) return@mapLatest null
+        val lyrics = try {
+            displayedEmbeddedLyrics(EmbeddedTags.load(app, row.embeddedPath(app)).plainLyrics)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        EmbeddedLyricsMatch(row.queueItemId, lyrics)
+    }.flowOn(Dispatchers.IO).shareIn(viewModelScope, whisperSharing, replay = 1)
+
+    internal val embeddedPlainLyrics: StateFlow<String?> = combine(currentQueueItemId, embeddedLyricsMatches) { id, match ->
+        match?.takeIf { it.queueItemId == id }?.lyrics
+    }.stateIn(viewModelScope, whisperSharing, null)
 
     private val splitController = ChapterSplitUiController(graph, viewModelScope)
     val splitPreview: StateFlow<SplitPreview?> = splitController.preview
@@ -796,21 +873,31 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSubtitleLanguage(
-        generatedFingerprint: String?,
-        overlayOutputName: String?,
+        queueItemId: Long,
+        shown: LoadedSubtitles,
         target: SubtitleLanguageDelete,
     ) {
-        viewModelScope.launch {
+        graph.launchGuarded(viewModelScope, R.string.player_error_subtitle_delete) {
+            val row = currentRow()
+            val live = subtitles.value.forItem(queueItemId)
+            if (row == null || row.queueItemId != queueItemId || state.value.queueItemId != queueItemId ||
+                trialSession.value != null || live == null || live.editScopeKey != shown.editScopeKey ||
+                live.baseDisplayRevision != shown.baseDisplayRevision || live.offsetKey != shown.offsetKey ||
+                live.overlayOutputName != shown.overlayOutputName || live.generatedFingerprint != shown.generatedFingerprint
+            ) return@launchGuarded graph.show(R.string.subtitle_edit_stale)
             val result = when {
-                generatedFingerprint != null -> graph.subtitles.deleteGeneratedLanguage(generatedFingerprint, target)
-                overlayOutputName != null && target == SubtitleLanguageDelete.CHINESE ->
-                    graph.subtitles.deleteTranslationOverlayByName(overlayOutputName, currentRow())
+                shown.generatedFingerprint != null -> graph.subtitles.deleteGeneratedLanguage(
+                    shown.generatedFingerprint, target, shown.baseDisplayRevision,
+                )
+                shown.overlayOutputName != null && target == SubtitleLanguageDelete.CHINESE ->
+                    graph.subtitles.deleteTranslationOverlayByName(shown.overlayOutputName, row, shown)
                 else -> SubtitleLanguageDeleteResult.NOT_APPLICABLE
             }
             when (result) {
                 SubtitleLanguageDeleteResult.BUSY -> graph.show(R.string.subtitle_delete_language_busy)
                 SubtitleLanguageDeleteResult.FAILED -> graph.show(R.string.player_error_subtitle_delete)
-                SubtitleLanguageDeleteResult.DELETED, SubtitleLanguageDeleteResult.NOT_APPLICABLE -> Unit
+                SubtitleLanguageDeleteResult.NOT_APPLICABLE -> graph.show(R.string.subtitle_edit_stale)
+                SubtitleLanguageDeleteResult.DELETED -> Unit
             }
         }
     }
@@ -839,6 +926,22 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleWatchLater(kind: CollectionTargetKind = CollectionTargetKind.TRACK) =
         toggleCollection(kind, false)
+
+    fun addToPlaylist(trackId: Long, playlistId: Long) = updatePlaylist {
+        graph.library.addTrackToPlaylist(playlistId, trackId)
+    }
+
+    fun createPlaylistAndAdd(trackId: Long, name: String) = updatePlaylist {
+        graph.library.createPlaylistAndAdd(name, listOf(trackId))
+        true
+    }
+
+    private fun updatePlaylist(add: suspend () -> Boolean) {
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            if (trialSession.value != null) return@launchGuarded graph.show(R.string.player_playlist_trial_disabled)
+            graph.show(if (add()) R.string.library_added_playlist else R.string.player_playlist_already_added)
+        }
+    }
 
     private fun toggleCollection(kind: CollectionTargetKind, favorite: Boolean) {
         if (trialSession.value != null) {
@@ -926,8 +1029,8 @@ internal class SubtitleSaveRequest {
 }
 
 internal fun LoadedSubtitles.exportSnapshot(title: String, durationMs: Long): SubtitleExportSnapshot? {
-    if (unshiftedCues.isEmpty()) return null
-    return SubtitleExportSnapshot(title, unshiftedCues.toList(), appliedOffsetMs, durationMs)
+    if (editedCues.isEmpty()) return null
+    return SubtitleExportSnapshot(title, editedCues.toList(), appliedOffsetMs, durationMs)
 }
 
 // The chooser may outlive the player screen and its ViewModel.

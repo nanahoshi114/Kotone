@@ -340,6 +340,7 @@ class PlayerClient internal constructor(
     internal val tuningPreferences by lazy { PlaybackTuningPreferences(appContext) }
     val playbackTuning get() = tuningPreferences.state
     fun setChannelBalance(value: Float) = tuningPreferences.setChannelBalance(value)
+    fun setPeakProtection(value: Boolean) = tuningPreferences.setPeakProtection(value)
     fun setLoudnessBoostEnabled(value: Boolean) = tuningPreferences.setLoudnessBoostEnabled(value)
     fun setLoudnessBoostLevelMb(value: Int) = tuningPreferences.setLoudnessBoostLevelMb(value)
     fun setPauseRewindEnabled(value: Boolean) = tuningPreferences.setPauseRewindEnabled(value)

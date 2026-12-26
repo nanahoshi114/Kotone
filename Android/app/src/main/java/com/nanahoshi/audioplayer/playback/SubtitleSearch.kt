@@ -4,7 +4,10 @@ import java.text.Normalizer
 
 data class SubtitleSearchMatch(val cueIndex: Int, val cue: SubtitleCue)
 
-private fun normalized(text: String) = Normalizer.normalize(text, Normalizer.Form.NFKC)
+internal fun normalizeSubtitleSearchText(text: String): String =
+    Normalizer.normalize(text, Normalizer.Form.NFKC)
+
+private fun normalized(text: String) = normalizeSubtitleSearchText(text)
 
 internal fun matchesSubtitleText(text: String, query: String) =
     normalized(text).contains(normalized(query).trim(), ignoreCase = true)

@@ -89,6 +89,24 @@ internal class LibraryPlaylistQueueOps(private val repo: LibraryRepository) {
         }
     }
 
+    /** False means the track was already present; do not bump the list's timestamp. */
+    suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long): Boolean = db.withTransaction {
+        if (db.collections().get(playlistId) != null) {
+            throw UserFacingException(TextRef.Res(R.string.library_online_playlist_readonly))
+        }
+        if (trackId <= 0L || db.tracks().getById(trackId) == null) {
+            throw UserFacingException(TextRef.Res(R.string.library_no_audio_to_add))
+        }
+        val playlists = db.playlists()
+        if (playlists.itemsForTrack(trackId).any { it.playlistId == playlistId }) return@withTransaction false
+        // The playlist foreign key rejects targets deleted while the picker was open.
+        playlists.insertItem(
+            PlaylistItemEntity(playlistId = playlistId, trackId = trackId, position = playlists.maxPosition(playlistId) + 1),
+        )
+        playlists.touch(playlistId, System.currentTimeMillis())
+        true
+    }
+
     suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) = withContext(Dispatchers.IO) {
         db.withTransaction {
             if (db.collections().get(playlistId) != null) throw UserFacingException(TextRef.Res(R.string.library_online_playlist_readonly))

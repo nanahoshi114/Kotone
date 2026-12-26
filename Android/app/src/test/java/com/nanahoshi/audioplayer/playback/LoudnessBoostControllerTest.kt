@@ -40,6 +40,15 @@ class LoudnessBoostControllerTest {
         assertEquals((1..4).flatMap { listOf("bind:$it", "gain:400", "release:$it") }, calls)
     }
 
+    @Test fun protectionExcludesDeviceBoostAcrossSessions() {
+        controller.update(8, enabled)
+        controller.update(8, enabled.copy(peakProtection = true))
+        controller.update(9, enabled.copy(peakProtection = true))
+        assertEquals(listOf("bind:8", "gain:400", "release:8"), calls)
+        controller.update(9, enabled)
+        assertEquals(listOf("bind:9", "gain:400"), calls.takeLast(2))
+    }
+
     @Test fun brokenEffectsAreDiscardedEvenWhenReleaseFails() {
         var releases = 0
         val broken = LoudnessBoostController { id ->

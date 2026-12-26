@@ -273,6 +273,14 @@ fun SettingsScreen(
                     )
                     HorizontalDivider()
                     SettingsSwitchRow(
+                        icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                        title = stringResource(R.string.player_peak_protection),
+                        summary = stringResource(R.string.player_peak_protection_note),
+                        checked = playbackTuning.peakProtection,
+                        onCheckedChange = viewModel::setPeakProtection,
+                    )
+                    HorizontalDivider()
+                    SettingsSwitchRow(
                         icon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
                         title = stringResource(R.string.player_loudness_boost),
                         summary = stringResource(R.string.player_loudness_boost_note),
@@ -818,6 +826,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     internal val version = installedAppVersion(app)
 
     fun setChannelBalance(value: Float) = graph.playbackTuning.setChannelBalance(value)
+    fun setPeakProtection(value: Boolean) = graph.playbackTuning.setPeakProtection(value)
     fun setLoudnessBoostEnabled(enabled: Boolean) = graph.playbackTuning.setLoudnessBoostEnabled(enabled)
     fun setLoudnessBoostLevelMb(levelMb: Int) = graph.playbackTuning.setLoudnessBoostLevelMb(levelMb)
     fun setPauseRewindEnabled(enabled: Boolean) = graph.playbackTuning.setPauseRewindEnabled(enabled)

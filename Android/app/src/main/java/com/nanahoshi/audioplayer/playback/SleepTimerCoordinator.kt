@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.playback
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.jaSplitEntry
+import com.nanahoshi.audioplayer.japaneseasmr.JaChapter
 import com.nanahoshi.audioplayer.japaneseasmr.jaWorkPathKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -222,13 +223,13 @@ internal suspend fun AppDatabase.chapterBoundary(
                 ?.actualEndUs?.div(1000)?.let { return@withContext it }
         }
     }
-    if (resolver != null) {
-        val chapters = resolver.resolve(row)
-        if (chapters.isNotEmpty()) {
-            return@withContext chapters.firstOrNull { it.startMs > positionMs }?.startMs
-                ?: maxOf(row.durationMs, durationFallbackMs).takeIf { it > positionMs }
-                ?: Long.MAX_VALUE
-        }
-    }
-    null
+    val chapters = resolver?.resolve(row) ?: return@withContext null
+    nextChapterBoundary(chapters, positionMs, maxOf(row.durationMs, durationFallbackMs))
+}
+
+internal fun nextChapterBoundary(chapters: List<JaChapter>, positionMs: Long, durationMs: Long): Long? {
+    if (chapters.isEmpty()) return null
+    return chapters.firstOrNull { it.startMs > positionMs }?.startMs
+        ?: durationMs.takeIf { it > positionMs }
+        ?: Long.MAX_VALUE
 }

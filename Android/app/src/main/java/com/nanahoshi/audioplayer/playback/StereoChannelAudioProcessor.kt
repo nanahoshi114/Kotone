@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class ChannelMode { NORMAL, SWAP_LR, MONO_MIX }
@@ -14,7 +15,27 @@ enum class ChannelStatus { ACTIVE, BYPASSED }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class StereoChannelAudioProcessor : BaseAudioProcessor() {
-    private data class Config(val mode: ChannelMode, val balance: Float)
+    private data class Config(
+        val mode: ChannelMode,
+        val balance: Float,
+        val protect: Boolean = false,
+        val preGain: Float = 1f,
+    )
+
+    private val limiter = StereoPeakLimiter()
+    private var protecting = false
+
+    @Synchronized
+    internal fun applyTuning(tuning: PlaybackTuning) {
+        val gain = if (tuning.peakProtection && tuning.loudnessBoostEnabled) {
+            10.0.pow(tuning.loudnessBoostLevelMb.coerceIn(0, 1200) / 2000.0).toFloat()
+        } else 1f
+        config = config.copy(
+            balance = boundedBalance(tuning.channelBalance),
+            protect = tuning.peakProtection,
+            preGain = gain,
+        )
+    }
     @Volatile private var config = Config(ChannelMode.NORMAL, 0f)
     var mode: ChannelMode
         get() = config.mode
@@ -32,7 +53,7 @@ class StereoChannelAudioProcessor : BaseAudioProcessor() {
     private var buffered = 0
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        val supported = inputAudioFormat.channelCount == 2 && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
+        val supported = inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount == 2 && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
         // BaseAudioProcessor stages this result and promotes it to outputAudioFormat on flush.
         return if (supported) inputAudioFormat else AudioFormat.NOT_SET
     }
@@ -42,6 +63,8 @@ class StereoChannelAudioProcessor : BaseAudioProcessor() {
     override fun onFlush(streamMetadata: androidx.media3.common.audio.AudioProcessor.StreamMetadata) {
         active = outputAudioFormat != AudioFormat.NOT_SET
         buffered = 0
+        protecting = false
+        if (active) limiter.configure(outputAudioFormat.sampleRate)
         current.value = if (active) ChannelStatus.ACTIVE else ChannelStatus.BYPASSED
     }
 
@@ -55,13 +78,17 @@ class StereoChannelAudioProcessor : BaseAudioProcessor() {
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
-        val (selected, b) = config
-        if (!active || (selected == ChannelMode.NORMAL && b == 0f && buffered == 0 && inputBuffer.remaining() % 4 == 0)) {
+        val (selected, b, protect, preGain) = config
+        if (protecting != protect) {
+            limiter.reset()
+            protecting = protect
+        }
+        if (!active || (!protect && selected == ChannelMode.NORMAL && b == 0f && buffered == 0 && inputBuffer.remaining() % 4 == 0)) {
             replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
             return
         }
-        val leftGain = if (b > 0f) 1f - b else 1f
-        val rightGain = if (b < 0f) 1f + b else 1f
+        val leftGain = preGain * (if (b > 0f) 1f - b else 1f)
+        val rightGain = preGain * (if (b < 0f) 1f + b else 1f)
         val output = replaceOutputBuffer((buffered + inputBuffer.remaining()) / 4 * 4)
         while (inputBuffer.hasRemaining()) {
             val count = minOf(4 - buffered, inputBuffer.remaining())
@@ -84,8 +111,11 @@ class StereoChannelAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun ByteBuffer.writeStereo(left: Int, right: Int, leftGain: Float, rightGain: Float) {
-        writeSample(left * leftGain)
-        writeSample(right * rightGain)
+        val l = left * leftGain
+        val r = right * rightGain
+        val attenuation = if (protecting) limiter.gain(l, r) else 1f
+        writeSample(l * attenuation)
+        writeSample(r * attenuation)
     }
 
     private fun ByteBuffer.writeSample(value: Float) {

@@ -9,6 +9,7 @@ import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
 import com.nanahoshi.audioplayer.withIsolatedApp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -16,6 +17,42 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlaylistCreationTransactionTest {
+    @Test fun singleTrackAppendIsOrderedAndRejectsInvalidTargets() = runBlocking {
+        withIsolatedApp { app ->
+            val db = app.inMemoryDatabase()
+            try {
+                val credentials = CredentialStore(app)
+                val library = LibraryRepository(app, db, BilibiliClient(credentials), AsmrClient(), DlsiteClient(credentials))
+                val track = TrackEntity(
+                    source = TrackSource.LOCAL, title = "A", artist = null, durationMs = 60000,
+                    coverUri = null, localUri = "/fixture/a", bvid = null, cid = null, page = null, addedAt = 1,
+                )
+                val a = db.tracks().insert(track)
+                val b = db.tracks().insert(track.copy(title = "B", localUri = "/fixture/b"))
+                val list = library.createPlaylistAndAdd("first", listOf(a))
+                val other = library.createPlaylist("second")
+                check(library.addTrackToPlaylist(other, b))
+                check(library.addTrackToPlaylist(list, b))
+                db.playlists().touch(list, 42L)
+                check(!library.addTrackToPlaylist(list, a))
+                assertEquals(42L, library.observePlaylist(list).first()!!.updatedAt)
+                assertEquals(listOf(a, b), db.playlists().items(list).map { it.trackId })
+                val online = library.createPlaylist("online")
+                db.collections().insert(com.nanahoshi.audioplayer.data.db.BiliCollectionEntity(online, "SERIES", 1L, "{}"))
+                check(library.observePlaylists().first().none { it.id == online })
+                check(runCatching { library.addTrackToPlaylist(online, a) }.isFailure)
+                check(db.playlists().items(online).isEmpty())
+                check(runCatching { library.addTrackToPlaylist(list, 999L) }.isFailure)
+                library.deletePlaylist(other)
+                check(runCatching { library.addTrackToPlaylist(other, a) }.isFailure)
+                assertEquals(listOf(a, b), db.playlists().items(list).map { it.trackId })
+                Unit
+            } finally {
+                db.close()
+            }
+        }
+    }
+
     @Test fun distinctValidTracksAndReadOnlyTargets() = runBlocking {
         withIsolatedApp { app ->
             val db = app.inMemoryDatabase()

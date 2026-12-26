@@ -572,7 +572,7 @@ internal fun PlayerQuickBar(
     val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
     val tuningActive = abs(playbackSpeed - 1f) >= 0.02f ||
         channelMode != ChannelMode.NORMAL || playbackTuning.channelBalance != 0f ||
-        playbackTuning.loudnessBoostEnabled ||
+        playbackTuning.loudnessBoostEnabled || playbackTuning.peakProtection ||
         playbackTuning.pauseRewindEnabled ||
         playbackTuning.seekStepSeconds != 10
     val abActive = abLoop.hasA || abLoop.isActive

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
+import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
 import com.nanahoshi.audioplayer.playback.SubtitleExportFormat
 import com.nanahoshi.audioplayer.playback.SubtitleExportSnapshot
@@ -391,8 +392,7 @@ internal enum class SubtitleDeleteMode { ALL_GENERATED, CHINESE_ONLY, ORIGINAL_O
 internal data class PendingSubtitleDelete(
     val row: QueuedTrack,
     val mode: SubtitleDeleteMode,
-    val generatedFingerprint: String?,
-    val overlayOutputName: String?,
+    val shown: LoadedSubtitles?,
 )
 
 @Composable

@@ -441,3 +441,127 @@ interface TranslationDao {
     @Query("DELETE FROM translation_jobs WHERE status IN ('DONE', 'FAILED') AND queueItemId = :queueItemId")
     suspend fun deleteInactiveForQueue(queueItemId: Long)
 }
+
+@Dao
+interface SubtitleCueEditDao {
+    @Query("SELECT * FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey ORDER BY cueOrdinal, updatedAtMs DESC")
+    suspend fun forScope(scopeKey: String): List<SubtitleCueEditEntity>
+
+    @Query("SELECT * FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey ORDER BY cueOrdinal, updatedAtMs DESC")
+    fun observeForScope(scopeKey: String): Flow<List<SubtitleCueEditEntity>>
+
+    @Query("SELECT * FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey AND baseDisplayRevision = :revision ORDER BY cueOrdinal")
+    suspend fun forRevision(scopeKey: String, revision: String): List<SubtitleCueEditEntity>
+
+    @Query("SELECT * FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey AND baseDisplayRevision = :revision AND cueOrdinal = :ordinal LIMIT 1")
+    suspend fun find(scopeKey: String, revision: String, ordinal: Int): SubtitleCueEditEntity?
+
+    @Query("SELECT * FROM subtitle_cue_edits")
+    suspend fun all(): List<SubtitleCueEditEntity>
+
+    @Query("SELECT DISTINCT editScopeKey FROM subtitle_cue_edits")
+    suspend fun scopes(): List<String>
+
+    @Query("SELECT * FROM subtitle_cue_edits WHERE id = :id")
+    suspend fun get(id: Long): SubtitleCueEditEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(edit: SubtitleCueEditEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(edits: List<SubtitleCueEditEntity>)
+
+    @Query("DELETE FROM subtitle_cue_edits WHERE id = :id")
+    suspend fun deleteById(id: Long): Int
+
+    @Query("DELETE FROM subtitle_cue_edits WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>): Int
+
+    @Query("DELETE FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey AND baseDisplayRevision = :revision AND cueOrdinal = :ordinal")
+    suspend fun delete(scopeKey: String, revision: String, ordinal: Int): Int
+
+    @Query("DELETE FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey")
+    suspend fun deleteForScope(scopeKey: String): Int
+
+    @Query("UPDATE subtitle_cue_edits SET editedTranslation = NULL, updatedAtMs = :updatedAtMs WHERE editScopeKey = :scopeKey AND editedTranslation IS NOT NULL")
+    suspend fun clearTranslationEdits(scopeKey: String, updatedAtMs: Long): Int
+
+    @Query("DELETE FROM subtitle_cue_edits WHERE editScopeKey = :scopeKey AND editedText IS NULL AND editedTranslation IS NULL")
+    suspend fun deleteEmpty(scopeKey: String): Int
+}
+
+data class SubtitleSearchCandidateRow(
+    val trackId: Long,
+    val cueIndex: Int,
+    val startMs: Long,
+    val endMs: Long,
+    val originalText: String,
+    val translationText: String?,
+)
+
+@Dao
+interface SubtitleSearchDao {
+    @Query("SELECT * FROM subtitle_search_tracks WHERE trackId = :trackId")
+    suspend fun track(trackId: Long): SubtitleSearchTrackEntity?
+
+    @Query("SELECT * FROM subtitle_search_tracks WHERE trackId = :trackId")
+    fun observeTrack(trackId: Long): Flow<SubtitleSearchTrackEntity?>
+
+    @Query("SELECT * FROM subtitle_search_tracks WHERE editScopeKey = :scopeKey ORDER BY trackId")
+    suspend fun tracksForScope(scopeKey: String): List<SubtitleSearchTrackEntity>
+
+    @Query("SELECT * FROM subtitle_search_tracks")
+    suspend fun allTracks(): List<SubtitleSearchTrackEntity>
+
+    @Query(
+        """SELECT * FROM subtitle_search_tracks t WHERE t.trackId IN (:trackIds) AND cueCount =
+           (SELECT count(*) FROM subtitle_search_cues c WHERE c.trackId = t.trackId)""",
+    )
+    suspend fun completeTracks(trackIds: List<Long>): List<SubtitleSearchTrackEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrack(track: SubtitleSearchTrackEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCues(cues: List<SubtitleSearchCueEntity>)
+
+    @Query("SELECT * FROM subtitle_search_cues WHERE trackId = :trackId ORDER BY cueIndex")
+    suspend fun cuesForTrack(trackId: Long): List<SubtitleSearchCueEntity>
+
+    @Query("SELECT * FROM subtitle_search_cues WHERE trackId = :trackId AND cueIndex > :afterCueIndex ORDER BY cueIndex LIMIT :limit")
+    suspend fun cuesPage(trackId: Long, afterCueIndex: Int, limit: Int): List<SubtitleSearchCueEntity>
+
+    @Query("SELECT COUNT(*) FROM subtitle_search_cues WHERE trackId = :trackId")
+    suspend fun cueCount(trackId: Long): Int
+
+    @Query(
+        """
+        SELECT trackId, cueIndex, startMs, endMs, originalText, translationText
+        FROM subtitle_search_cues
+        WHERE trackId IN (:trackIds)
+            AND (trackId > :lastTrack OR (trackId = :lastTrack AND cueIndex > :lastCue))
+            AND (instr(normalizedOriginalText, :query) > 0
+                OR instr(normalizedTranslationText, :query) > 0)
+        ORDER BY trackId, cueIndex
+        LIMIT :limit
+        """,
+    )
+    suspend fun candidates(
+        trackIds: List<Long>, query: String, limit: Int, lastTrack: Long = 0, lastCue: Int = -1,
+    ): List<SubtitleSearchCandidateRow>
+
+    @Query("DELETE FROM subtitle_search_cues WHERE trackId = :trackId")
+    suspend fun deleteCues(trackId: Long): Int
+
+    @Query("DELETE FROM subtitle_search_cues WHERE trackId IN (:trackIds)")
+    suspend fun deleteCuesForTracks(trackIds: List<Long>)
+
+    @Query("DELETE FROM subtitle_search_tracks WHERE trackId = :trackId")
+    suspend fun deleteTrack(trackId: Long): Int
+
+    @Query("DELETE FROM subtitle_search_tracks WHERE trackId IN (:trackIds)")
+    suspend fun deleteTracks(trackIds: List<Long>)
+
+    @Query("SELECT DISTINCT trackId FROM subtitle_search_tracks")
+    suspend fun indexedTrackIds(): List<Long>
+}

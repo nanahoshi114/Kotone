@@ -28,7 +28,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal data class EmbeddedMediaMetadata(
     val chapters: List<JaChapter> = emptyList(),
     val cues: List<SubtitleCue> = emptyList(),
+    val plainLyrics: String? = null,
 )
+
+internal fun displayedEmbeddedLyrics(text: String?): String? =
+    text?.trim()?.takeIf { it.isNotEmpty() }
 
 internal fun normalizeChapters(raw: List<JaChapter>, durationMs: Long): List<JaChapter> =
     raw.asSequence()
@@ -80,19 +84,24 @@ internal class TagProbes<K>(private val retain: Boolean = true) {
 }
 
 internal object EmbeddedTags {
-    private data class Key(val uri: Uri, val size: Long, val modified: Long)
+    private data class Key(val uri: Uri, val size: Long, val modified: Long, val knownDurationMs: Long)
+    private data class OpenKey(val uri: Uri, val knownDurationMs: Long)
     // Coalesce concurrent opens, but always recheck file attributes on a later request.
-    private val opens = TagProbes<Uri>(retain = false)
+    private val opens = TagProbes<OpenKey>(retain = false)
     private val probes = TagProbes<Key>()
 
-    suspend fun load(context: Context, path: String?): EmbeddedMediaMetadata = withContext(Dispatchers.IO) {
+    suspend fun load(
+        context: Context,
+        path: String?,
+        knownDurationMs: Long = 0L,
+    ): EmbeddedMediaMetadata = withContext(Dispatchers.IO) {
         if (path.isNullOrBlank()) return@withContext EmbeddedMediaMetadata()
         val uri = if (path.startsWith('/')) Uri.fromFile(File(path)) else Uri.parse(path)
         if (uri.scheme != "file" && uri.scheme != "content") return@withContext EmbeddedMediaMetadata()
-        opens.load(uri) { read(context, uri) }
+        opens.load(OpenKey(uri, knownDurationMs)) { read(context, uri, knownDurationMs) }
     }
 
-    private suspend fun read(context: Context, uri: Uri): EmbeddedMediaMetadata {
+    private suspend fun read(context: Context, uri: Uri, knownDurationMs: Long): EmbeddedMediaMetadata {
         return try {
             val resolver = context.contentResolver
             val fd = resolver.openFileDescriptor(uri, "r") ?: return EmbeddedMediaMetadata()
@@ -108,8 +117,10 @@ internal object EmbeddedTags {
                         if (it.moveToFirst()) it.getLong(it.getColumnIndexOrThrow(column)) else null
                     }
                 }.getOrNull() ?: 0L
-                val key = Key(uri, size, modified)
-                probes.load(key) { extract(context, uri, readMp4Tags(channel)) }
+                val key = Key(uri, size, modified, knownDurationMs)
+                probes.load(key) {
+                    extract(context, uri, readMp4Tags(channel, knownDurationMs)) { readMp3FrameInfo(channel) }
+                }
             }
         } catch (error: CancellationException) {
             throw error
@@ -119,8 +130,13 @@ internal object EmbeddedTags {
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    private suspend fun extract(context: Context, uri: Uri, mp4: Mp4Tags): EmbeddedMediaMetadata {
-        val tags = EmbeddedTagCollector()
+    private suspend fun extract(
+        context: Context,
+        uri: Uri,
+        mp4: Mp4Tags,
+        frameInfo: () -> Mp3FrameInfo?,
+    ): EmbeddedMediaMetadata {
+        val tags = EmbeddedTagCollector(frameInfo)
         tags.chapters.addAll(mp4.chapters)
         mp4.lyrics?.let(tags::lyrics)
         try {
@@ -153,15 +169,46 @@ internal object EmbeddedTags {
 
 private val chapterKey = Regex("CHAPTER([0-9]{1,4})(NAME)?")
 private val clock = Regex("""(\d{1,5}):([0-5]\d):([0-5]\d)(?:[.,](\d{1,3}))?""")
+private val lrcLikeLine = Regex("""\[\s*\d{1,6}\s*:\s*\d{1,2}(?:[.:]\d{1,3})?\s*]""")
+private const val MAX_EMBEDDED_LYRICS_CHARS = 262144
+
+private fun normalizeEmbeddedLyricsText(raw: String): String? {
+    if (raw.length > MAX_EMBEDDED_LYRICS_CHARS) return null
+    val text = raw.trim('\u0000', '\uFEFF')
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .replace('\u0000', ' ')
+        .trim()
+    if (text.none { !it.isWhitespace() && it != '\uFFFD' && !it.isISOControl() }) return null
+    return text
+}
+
+private fun isLyricsField(name: String?): Boolean {
+    if (name == null || name.length > 64) return false
+    return when (name.uppercase().filterNot { it == '-' || it == '_' || it == ' ' }) {
+        "USLT", "SYLT", "©LYR", "LYRIC", "LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS",
+        "UNSYNCHRONIZEDLYRICS", "SYNCHRONIZEDLYRICS", "UNSYNCHRONISEDLYRICS", "SYNCHRONISEDLYRICS" -> true
+        else -> false
+    }
+}
 
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class EmbeddedTagCollector {
+internal class EmbeddedTagCollector(frameInfo: () -> Mp3FrameInfo? = { null }) {
+    private val mp3FrameInfo by lazy(LazyThreadSafetyMode.NONE, frameInfo)
     val chapters = mutableListOf<JaChapter>()
     private val comments = mutableMapOf<String, String>()
     private var cues = emptyList<SubtitleCue>()
+    private var plainLyrics: String? = null
 
     fun lyrics(text: String) {
-        if (cues.isEmpty() && text.length <= 262144) cues = embeddedLyrics(text)
+        val normalized = normalizeEmbeddedLyricsText(text) ?: return
+        val timed = embeddedLyrics(normalized)
+        if (timed.isNotEmpty()) {
+            if (cues.isEmpty()) cues = timed
+            return
+        }
+        if (lrcLikeLine.containsMatchIn(normalized)) return
+        if (plainLyrics == null) plainLyrics = normalized
     }
 
     fun add(entry: Metadata.Entry) {
@@ -175,15 +222,23 @@ internal class EmbeddedTagCollector {
             is VorbisComment -> {
                 val key = entry.key.uppercase()
                 if (chapterKey.matches(key) && comments.size < 4096) comments[key] = entry.value.take(256)
-                if (key.contains("LYRIC") || key == "USLT" || key == "SYLT") lyrics(entry.value)
+                if (isLyricsField(key)) lyrics(entry.value)
             }
-            is TextInformationFrame -> if (entry.id in listOf("USLT", "SYLT", "©lyr", "TXXX", "LYRICS") ||
-                entry.description?.contains("lyric", true) == true
-            ) lyrics(entry.values.joinToString("\n", limit = 4096))
-            is BinaryFrame -> if (cues.isEmpty() && entry.data.size <= 262144) {
+            is TextInformationFrame -> if (isLyricsField(entry.id) ||
+                (entry.id == "TXXX" && isLyricsField(entry.description))
+            ) {
+                if (entry.values.size <= 4096 &&
+                    entry.values.sumOf { it.length.toLong() + 1 } <= MAX_EMBEDDED_LYRICS_CHARS + 1
+                ) lyrics(entry.values.joinToString("\n"))
+            }
+            is BinaryFrame -> if (entry.data.size <= MAX_EMBEDDED_LYRICS_CHARS) {
                 when (entry.id) {
                     "©lyr" -> lyrics(String(entry.data, Charsets.UTF_8))
-                    "USLT", "SYLT" -> cues = id3Lyrics(entry.data, entry.id == "SYLT")
+                    "USLT" -> id3UnsynchronizedText(entry.data)?.let(::lyrics)
+                    "SYLT" -> if (cues.isEmpty()) {
+                        val info = if (entry.data.getOrNull(4)?.toInt() == 1) mp3FrameInfo else null
+                        cues = id3Lyrics(entry.data, true, info)
+                    }
                 }
             }
         }
@@ -197,6 +252,6 @@ internal class EmbeddedTagCollector {
             val time = ((h.toLong() * 60 + m.toLong()) * 60 + s.toLong()) * 1000 + fraction.padEnd(3, '0').toLong()
             combined += JaChapter(time, comments[key + "NAME"] ?: key)
         }
-        return EmbeddedMediaMetadata(normalizeChapters(combined, 0), cues)
+        return EmbeddedMediaMetadata(normalizeChapters(combined, 0), cues, plainLyrics)
     }
 }

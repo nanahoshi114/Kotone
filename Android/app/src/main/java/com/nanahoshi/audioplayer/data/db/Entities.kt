@@ -548,3 +548,70 @@ data class SearchHistoryEntity(
     val query: String,
     val searchedAtMs: Long,
 )
+
+@Entity(
+    tableName = "subtitle_cue_edits",
+    indices = [Index(value = ["editScopeKey", "baseDisplayRevision", "cueOrdinal"], unique = true)],
+)
+data class SubtitleCueEditEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val editScopeKey: String,
+    val baseDisplayRevision: String,
+    val cueOrdinal: Int,
+    val origStartMs: Long,
+    val origEndMs: Long,
+    val origTextDigest: String,
+    val editedText: String? = null,
+    val editedTranslation: String? = null,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "subtitle_search_tracks",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class SubtitleSearchTrackEntity(
+    @PrimaryKey val trackId: Long,
+    val sourceRevision: String,
+    val editScopeKey: String? = null,
+    val offsetContentKey: String? = null,
+    val offsetSourceKey: String? = null,
+    val localState: String,
+    val cueCount: Int,
+    val indexedAtMs: Long,
+)
+
+@Entity(
+    tableName = "subtitle_search_cues",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index("trackId"),
+        Index(value = ["trackId", "cueIndex"], unique = true),
+        Index(value = ["trackId", "startMs"]),
+    ],
+)
+data class SubtitleSearchCueEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: Long,
+    val cueIndex: Int,
+    val startMs: Long,
+    val endMs: Long,
+    val originalText: String,
+    val translationText: String? = null,
+    val normalizedOriginalText: String,
+    val normalizedTranslationText: String? = null,
+)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -73,7 +74,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -186,6 +189,8 @@ fun LibraryScreen(
     val removalPolicy by viewModel.removalPolicy.collectAsStateWithLifecycle()
     val canRemoveSelection by viewModel.canRemoveSelection.collectAsStateWithLifecycle()
     val listState = viewModel.listState(listKey)
+    var importWidth by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
     val fabExpanded by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 48 }
     }
@@ -375,28 +380,32 @@ fun LibraryScreen(
                         )
                     }
                 }
-            } else if (hasActiveFilters) {
-                Box(topInset.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    EmptyState(
-                        title = stringResource(R.string.library_empty_filter_title),
-                        message = stringResource(R.string.library_empty_filter_message),
-                        actionLabel = stringResource(R.string.library_clear_filters),
-                        onAction = clearFiltersAction,
-                    )
-                }
             } else {
-                Box(topInset.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    if (folderId == null) {
-                        EmptyState(
-                            title = stringResource(R.string.library_empty_root_title),
-                            message = stringResource(R.string.library_empty_root_message),
-                        )
-                    } else {
-                        EmptyState(
-                            title = stringResource(R.string.library_empty_folder_title),
-                            message = stringResource(R.string.library_empty_folder_message),
-                        )
+                BoxWithConstraints(topInset.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // The search bar, bottom navigation and FAB can leave less than one icon's height.
+                    val compact = maxHeight < 224.dp
+                    val inset = if (compact && !selecting) importWidth else 0.dp
+                    val title = when {
+                        hasActiveFilters -> R.string.library_empty_filter_title
+                        folderId == null -> R.string.library_empty_root_title
+                        else -> R.string.library_empty_folder_title
                     }
+                    val message = when {
+                        hasActiveFilters -> R.string.library_empty_filter_message
+                        folderId == null -> R.string.library_empty_root_message
+                        else -> R.string.library_empty_folder_message
+                    }
+                    EmptyState(
+                        title = stringResource(title),
+                        message = stringResource(message),
+                        actionLabel = if (hasActiveFilters) stringResource(R.string.library_clear_filters) else null,
+                        onAction = if (hasActiveFilters) clearFiltersAction else null,
+                        compact = compact,
+                        modifier = Modifier
+                            .padding(start = 24.dp, end = 24.dp + inset)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = if (compact) 4.dp else 24.dp),
+                    )
                 }
             }
         } else {
@@ -545,9 +554,11 @@ fun LibraryScreen(
             expanded = fabExpanded,
             icon = { Icon(Icons.Default.Add, contentDescription = null) },
             text = { Text(stringResource(R.string.library_import)) },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).then(
-                if (fabExpanded) Modifier else Modifier.semantics { contentDescription = importDescription },
-            ),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .onSizeChanged { importWidth = with(density) { it.width.toDp() } }
+                .padding(16.dp)
+                .then(if (fabExpanded) Modifier else Modifier.semantics { contentDescription = importDescription }),
         )
     }
     }

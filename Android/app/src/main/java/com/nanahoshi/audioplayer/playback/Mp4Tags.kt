@@ -7,10 +7,15 @@ import java.nio.channels.FileChannel
 internal data class Mp4Tags(val chapters: List<JaChapter> = emptyList(), val lyrics: String? = null)
 
 // Only descend through the two known box paths. Skip mdat and unknown payloads by offset.
-internal fun readMp4Tags(channel: FileChannel): Mp4Tags {
+internal fun readMp4Tags(channel: FileChannel): Mp4Tags = readMp4Tags(channel, 0L)
+
+internal fun readMp4Tags(channel: FileChannel, knownDurationMs: Long): Mp4Tags {
     var remainingBoxes = 4096
     var chapters: List<JaChapter>? = null
     var lyrics: String? = null
+    var movieDurationMs: Long? = null
+    val mediaData = mutableListOf<LongRange>()
+    var moov: Pair<Long, Long>? = null
     fun read(offset: Long, size: Int): ByteBuffer {
         val buffer = ByteBuffer.allocate(size)
         while (buffer.hasRemaining()) {
@@ -40,22 +45,43 @@ internal fun readMp4Tags(channel: FileChannel): Mp4Tags {
             pos += size
             val bytes = pos - body
             when ("$parent/$type") {
-                "/moov", "moov/udta", "meta/ilst", "ilst/©lyr" -> visit(body, pos, type, depth + 1)
+                "/mdat" -> if (bytes > 0) mediaData += body until pos
+                "/moov" -> {
+                    if (moov == null) moov = body to pos
+                    visit(body, pos, type, depth + 1)
+                }
+                "moov/udta", "meta/ilst", "ilst/©lyr" -> visit(body, pos, type, depth + 1)
                 "udta/meta", "moov/meta" -> if (bytes >= 4) visit(body + 4, pos, type, depth + 1)
+                "moov/mvhd" -> if (movieDurationMs == null && bytes >= 20) {
+                    runCatching { parseMovieDurationMs(read(body, minOf(bytes, 32L).toInt())) }
+                        .getOrNull()
+                        ?.let { movieDurationMs = it }
+                }
                 "©lyr/data" -> if (lyrics == null && bytes in 9L..262152L) {
                     val data = read(body, bytes.toInt())
                     val charset = if (data.int == 2) Charsets.UTF_16BE else Charsets.UTF_8
                     lyrics = String(data.array(), 8, bytes.toInt() - 8, charset)
                 }
                 "udta/chpl" -> if (chapters == null && bytes in 5L..67329L) {
-                    chapters = parseChpl(read(body, bytes.toInt()))
+                    runCatching { parseChpl(read(body, bytes.toInt())) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { chapters = it }
                 }
             }
         }
     }
     return try {
         visit(0, channel.size(), "", 0)
-        Mp4Tags(chapters.orEmpty(), lyrics)
+        val durationLimit = listOfNotNull(
+            movieDurationMs,
+            knownDurationMs.takeIf { it > 0L },
+        ).minOrNull()
+        val chpl = chapters?.takeIf { normalizeChapters(it, durationLimit ?: 0L).isNotEmpty() }
+        val resolved = chpl ?: moov?.let { (start, end) ->
+            runCatching { readQuickTimeChapters(channel, start, end, mediaData, durationLimit ?: 0L) }.getOrDefault(emptyList())
+        }.orEmpty()
+        Mp4Tags(resolved, lyrics)
     } catch (_: Exception) {
         Mp4Tags()
     }
@@ -75,4 +101,40 @@ private fun parseChpl(data: ByteBuffer): List<JaChapter> {
         data.get(title)
         JaChapter(ticks / 10_000, String(title, Charsets.UTF_8))
     }
+}
+
+private fun parseMovieDurationMs(header: ByteBuffer): Long? {
+    if (header.remaining() < 4) return null
+    val version = header.get(0).toInt() and 0xFF
+    val timescaleOffset: Int
+    val durationOffset: Int
+    val durationBytes: Int
+    when (version) {
+        0 -> {
+            timescaleOffset = 12
+            durationOffset = 16
+            durationBytes = 4
+        }
+        1 -> {
+            timescaleOffset = 20
+            durationOffset = 24
+            durationBytes = 8
+        }
+        else -> return null
+    }
+    if (header.remaining() < durationOffset + durationBytes) return null
+    val timescale = header.getInt(timescaleOffset).toLong() and 0xffffffffL
+    if (timescale <= 0L) return null
+    val ticks = if (version == 0) {
+        header.getInt(durationOffset).toLong() and 0xffffffffL
+    } else {
+        header.getLong(durationOffset)
+    }
+    if (ticks <= 0L) return null
+    val wholeSeconds = ticks / timescale
+    val remainder = ticks % timescale
+    if (wholeSeconds > Long.MAX_VALUE / 1000L) return Long.MAX_VALUE
+    val base = wholeSeconds * 1000L
+    val extra = if (remainder == 0L) 0L else (remainder * 1000L + timescale - 1L) / timescale
+    return if (base > Long.MAX_VALUE - extra) Long.MAX_VALUE else base + extra
 }

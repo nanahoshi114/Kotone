@@ -34,6 +34,7 @@ import com.nanahoshi.audioplayer.data.biliSubtitleLanguage
 import com.nanahoshi.audioplayer.data.writeBiliSubtitle
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
+import com.nanahoshi.audioplayer.data.db.SubtitleCueEditEntity
 import com.nanahoshi.audioplayer.data.db.SubtitlePublicationEntity
 import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.TrackEntity
@@ -88,7 +89,14 @@ data class LoadedSubtitles(
     /** 用户明确关闭了本曲目字幕，界面据此隐藏生成入口并提示可重新开启。 */
     val disabledByUser: Boolean = false,
     val offsetKey: SubtitleOffsetKey? = null,
+    val editScopeKey: String? = null,
+    val baseDisplayRevision: String = cueBaseDisplayRevision(unshiftedCues),
+    val editedCues: List<SubtitleCue> = unshiftedCues,
+    val editedOrdinals: Set<Int> = emptySet(),
+    val unmatchedEdits: List<SubtitleCueEditEntity> = emptyList(),
+    val displayOrdinals: List<Int> = editedCues.indices.toList(),
 ) {
+    val baseDisplayCues: List<SubtitleCue> get() = unshiftedCues
     val canTranslate: Boolean = canGenerateTranslation(unshiftedCues, language)
 }
 
@@ -130,10 +138,13 @@ class SubtitleSource(
     }
 
     /** Never enter workCues, bilibiliCues or librarySubtitleText: localWorkCuesForSearch reads localUri only. */
-    internal suspend fun loadLocalCuesForSearch(track: TrackEntity): List<SubtitleCue> = withContext(Dispatchers.IO) {
+    internal suspend fun loadLocalCuesForSearch(track: TrackEntity): List<SubtitleCue> =
+        loadLocalProjection(track)?.cues.orEmpty()
+
+    internal suspend fun loadLocalProjection(track: TrackEntity): LoadedSubtitles? = withContext(Dispatchers.IO) {
         try {
             val binding = db.trackSubtitles().getForTrack(track.id)
-            if (binding?.kind == TrackSubtitleKind.NONE) return@withContext emptyList()
+            if (binding?.kind == TrackSubtitleKind.NONE) return@withContext null
             val row = subtitleQueueRow(track)
             val manual = when (binding?.kind) {
                 TrackSubtitleKind.APP_FILE, TrackSubtitleKind.EXTERNAL_URI -> boundCues(binding)
@@ -145,12 +156,15 @@ class SubtitleSource(
             }
             if (binding != null && binding.kind != TrackSubtitleKind.GENERATED) {
                 return@withContext manual?.takeIf { it.cues.isNotEmpty() }
-                    ?.let { loadedAttachment(row, it, binding).cues }.orEmpty()
+                    ?.let { loadedAttachment(row, it, binding) }
             }
-            val generated = generatedState(row)
-            if (generated is GeneratedState.Ready) {
-                val loaded = loadedGenerated(generated.fingerprint, generated.document)
-                return@withContext resolveOffset(row, loaded, binding).cues
+            when (val generated = generatedState(row)) {
+                is GeneratedState.Ready -> {
+                    val loaded = loadedGenerated(generated.fingerprint, generated.document)
+                    return@withContext resolveOffset(row, loaded, binding)
+                }
+                GeneratedState.Corrupt -> if (binding == null) return@withContext null
+                GeneratedState.Missing -> Unit
             }
             val cached = if (track.source == TrackSource.BILIBILI && track.bvid != null && track.cid != null) {
                 readBiliSubtitle(context.filesDir, track.bvid, track.cid)?.let {
@@ -160,15 +174,22 @@ class SubtitleSource(
             } else null
             val local = cached?.takeIf { it.cues.isNotEmpty() }
                 ?: if (track.source == TrackSource.LOCAL) localCues(track) else null
-            if (local != null && local.cues.isNotEmpty()) return@withContext loadedAttachment(row, local, null).cues
-            val attachment = localWorkCuesForSearch(track)
-            if (attachment.cues.isEmpty()) return@withContext emptyList()
-            loadedAttachment(row, attachment, null).cues
+            if (local != null && local.cues.isNotEmpty()) return@withContext loadedAttachment(row, local, binding)
+            val work = localWorkCuesForSearch(track)
+            val sibling = if (work.cues.isEmpty() && binding == null && track.source != TrackSource.LOCAL) {
+                localCues(track)
+            } else null
+            val attachment = (sibling ?: work).withEmbeddedFallback(
+                bound = binding != null,
+                label = { context.getString(R.string.player_embedded_lyrics) },
+            ) { EmbeddedTags.load(context, track.localUri).cues }
+            if (attachment.cues.isEmpty()) return@withContext null
+            loadedAttachment(row, attachment, binding)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             // Revoked grants and missing copies do not invalidate other tracks.
-            emptyList()
+            null
         }
     }
 
@@ -254,6 +275,8 @@ class SubtitleSource(
                 db.withTransaction {
                     db.whisper().deleteDoneForFingerprint(job.fingerprint)
                     db.translations().deleteInactiveForFingerprint(job.fingerprint)
+                    db.deleteSubtitleCueEditScope(generatedEditScopeKey(job.fingerprint))
+                    db.invalidateSubtitleSearchForTrack(trackId)
                 }
                 invalidate()
             }
@@ -286,6 +309,7 @@ class SubtitleSource(
                 if (file.exists() && (!file.isFile || !file.delete())) return@withTransaction false
                 db.whisper().deleteDoneForFingerprint(fingerprint)
                 db.translations().deleteInactiveForFingerprint(fingerprint)
+                db.deleteSubtitleCueEditScope(generatedEditScopeKey(fingerprint))
                 true
             }
         }
@@ -299,6 +323,7 @@ class SubtitleSource(
     suspend fun deleteGeneratedLanguage(
         fingerprint: String,
         target: SubtitleLanguageDelete,
+        expectedRevision: String? = null,
     ): SubtitleLanguageDeleteResult = withContext(Dispatchers.IO) {
         generatedWriteLock.withLock {
             val file = generatedFile(fingerprint)
@@ -310,9 +335,25 @@ class SubtitleSource(
             if (fingerprintIsActive(fingerprint, jobs)) return@withLock SubtitleLanguageDeleteResult.BUSY
             val document = runCatching { parseGeneratedSubtitles(file.readText()) }.getOrNull()
                 ?: return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
+            // A manual translation of one line does not turn a monolingual source into a bilingual file.
+            if (!document.displayCues.hasTranslation()) return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
+            val editScope = generatedEditScopeKey(fingerprint)
+            val revision = cueBaseDisplayRevision(document.displayCues)
+            if (expectedRevision != null && expectedRevision != revision) {
+                return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
+            }
             val next = when (target) {
                 SubtitleLanguageDelete.CHINESE -> document.withoutChinese()
-                SubtitleLanguageDelete.ORIGINAL -> document.withoutOriginal()
+                SubtitleLanguageDelete.ORIGINAL -> {
+                    // This operation replaces the bilingual document with a local Chinese-only source.
+                    // Resolve stored translations before retiring the old scope, without baking in offsets.
+                    val projection = applyCueEdits(document.displayCues, db.subtitleEdits().forScope(editScope), revision)
+                    if (projection.unmatched.any { it.editedTranslation != null }) {
+                        return@withLock SubtitleLanguageDeleteResult.FAILED
+                    }
+                    document.copy(revisedCues = projection.cues).withoutOriginal()
+                        ?: return@withLock SubtitleLanguageDeleteResult.FAILED
+                }
             } ?: return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
             val payload = encodeGeneratedCues(next.cues, next.origin, revisedCues = null, language = next.language)
             withContext(NonCancellable) {
@@ -333,6 +374,11 @@ class SubtitleSource(
                             db.whisper().clearTranslationForId(job.id, summary)
                         }
                         db.translations().deleteInactiveForFingerprint(fingerprint)
+                        db.retireSubtitleTranslationEditsForScope(editScope, System.currentTimeMillis())
+                    }
+                } else {
+                    db.withTransaction {
+                        db.deleteSubtitleCueEditScope(editScope)
                     }
                 }
                 invalidate()
@@ -341,13 +387,17 @@ class SubtitleSource(
         }
     }
 
-    suspend fun deleteTranslationOverlayByName(filename: String, row: QueuedTrack? = null): SubtitleLanguageDeleteResult {
+    suspend fun deleteTranslationOverlayByName(
+        filename: String,
+        row: QueuedTrack? = null,
+        shown: LoadedSubtitles? = null,
+    ): SubtitleLanguageDeleteResult {
         val dir = File(context.filesDir, "subtitles")
         val file = File(dir, filename)
         if (file.name != filename || !filename.startsWith("extra-") || !filename.endsWith(".json")) {
             return SubtitleLanguageDeleteResult.NOT_APPLICABLE
         }
-        return deleteTranslationOverlayInternal(file, blockWhileActive = true, row = row)
+        return deleteTranslationOverlayInternal(file, blockWhileActive = true, row = row, shown = shown)
     }
 
     suspend fun deleteTranslationOverlayChecked(file: File): SubtitleLanguageDeleteResult =
@@ -458,7 +508,15 @@ class SubtitleSource(
                     if (document == null && expected != null &&
                         !removeLegacyJaWorkOverlaySiblings(target, row, sourceFingerprint(expected.sourceCues))
                     ) return@withContext false
-                    whisperJobId?.let { db.whisper().markTranslated(it, System.currentTimeMillis()) }
+                    val now = System.currentTimeMillis()
+                    if (document != null) {
+                        val editScope = generatedEditScopeKey(fingerprint ?: target.nameWithoutExtension)
+                        db.withTransaction { db.invalidateSubtitleSearchForScope(editScope) }
+                    } else {
+                        val contentKey = subtitleEditContentKeyFor(row)
+                        db.withTransaction { db.invalidateSubtitleSearchForContentKey(contentKey) }
+                    }
+                    whisperJobId?.let { db.whisper().markTranslated(it, now) }
                     invalidate()
                     true
                 }

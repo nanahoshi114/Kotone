@@ -232,7 +232,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         val tuning = graph.playbackTuning.state
-        graph.player.coordinator.applyBalance(tuning.value)
+        graph.player.coordinator.applyTuning(tuning.value)
         val initialSeekMs = tuning.value.seekStepSeconds * 1000L
         val exoPlayer = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(
@@ -337,7 +337,9 @@ class PlaybackService : MediaSessionService() {
         coordinator.sleep = sleep
         scope.launch {
             tuning.collect {
-                graph.player.coordinator.applyBalance(it)
+                // Remove downstream gain before enabling in-chain gain, including on a reused session.
+                if (it.peakProtection) boost.release()
+                graph.player.coordinator.applyTuning(it)
                 val seekMs = it.seekStepSeconds * 1000L
                 if (exoPlayer.seekBackIncrement != seekMs) exoPlayer.setSeekBackIncrementMs(seekMs)
                 if (exoPlayer.seekForwardIncrement != seekMs) exoPlayer.setSeekForwardIncrementMs(seekMs)

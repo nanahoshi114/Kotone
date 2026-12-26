@@ -173,7 +173,7 @@ internal class QueueMutationCoordinator(
     val sleepSignals = SleepSignals()
     var sleep: SleepTimerCoordinator? = null
     val stereo = StereoChannelAudioProcessor()
-    fun applyBalance(tuning: PlaybackTuning) { stereo.balance = tuning.channelBalance }
+    fun applyTuning(tuning: PlaybackTuning) = stereo.applyTuning(tuning)
     val channelMode = MutableStateFlow(ChannelMode.NORMAL)
     val repeat = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val speed = MutableStateFlow(1f)
