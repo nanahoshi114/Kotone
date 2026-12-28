@@ -23,9 +23,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,7 +41,18 @@ fun BookmarkEditDialog(
     onDismiss: () -> Unit,
     title: String = stringResource(R.string.bookmark_edit_title),
 ) {
-    var note by remember(initialNote) { mutableStateOf(initialNote.take(120)) }
+    val noteState = rememberSaveable(initialNote) { mutableStateOf(initialNote.take(120)) }
+    BookmarkEditDialog(noteState, onSave, onDismiss, title)
+}
+
+@Composable
+internal fun BookmarkEditDialog(
+    noteState: MutableState<String>,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+    title: String,
+) {
+    var note by noteState
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },

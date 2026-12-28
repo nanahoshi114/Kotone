@@ -128,6 +128,13 @@
 | **Tier 4** | `AppTextButton` | 无容器纯字，`CircleShape` 裁剪涟漪，`heightIn(min = 48.dp)` | **严格限流 3 类场景**：① 弹窗中性「取消 / 关闭」；② 路径面包屑；③ 带方向箭头的正文展开/收起 |
 | **Tier 5** | `destructive = true` 语义变体 | 仅按钮与图标按钮支持 `destructive` 参数，芯片不支持 | 退出登录、清空配置、删除模型、删除下载副本、放弃任务、清空队列、移出播放列表 |
 
+### 3.3.1 窗口自适应（P04，优先于下方单栏示例）
+
+- 使用实际可用的面板宽高（dp），安全区、侧栏、底部停靠区只扣一次。不以设备类型或方向锁定布局。宽屏四项导航沿用原图标、选中状态、文字与路由显隐条件；安全窗口至少 840 × 480 时以左侧 NavigationRail 代替底栏，MiniPlayer 仅在右侧内容底部挂载一次。其余窗口保持四项底栏。
+- 播放页至少 840 × 480 时按 44:56 分栏；否则横向且至少 640 × 280 时按 50:50 紧凑分栏。左栏保留封面、标题、快捷调音、进度与播放控制，空间不足允许滚动。封面手势不得跨栏，布局切换不得叠加共享封面。右栏独立切换字幕与队列，不叠加队列弹层。短窗弹层跳过半展开、避让键盘，禁止下滑关闭。
+- 本地作品、在线作品、B 站分 P 和合集详情的有效内容至少 720 × 400 时，左信息、右文件按 40:60 分栏（分别至少 280、360dp）。双栏独立滚动，右侧控件在列表上方；仅单栏使用原嵌套滚动接力。切换布局保留阅读、编辑、目录、选择及列表状态。
+- 分隔铰链不放互动内容；垂直铰链优先作为物理分界，任一侧不足或水平分隔时退回较大的连续区域。保留语义色阶、减动效、最小 48dp 触控和自然焦点顺序；大字体与窗口缩放不得用缩小触控区换取双栏。
+
 ### 3.4 搜索栏、详情 Hero 模板、主导航与播放器规范
 
 - **通用搜索框（`ui/components/SearchField.kt`）**：采用填充 `CircleShape` 容器（常规 `surfaceContainerHigh`、禁用态 `surfaceContainer`、透明指示线），前置 `Icons.Default.Search`，单行 `ImeAction.Search`；有输入时展示清除按钮（`Icons.Default.Close`），`showSubmitButton = true` 且传入 `onSearch` 时尾部追加 `AppTonalIconButton`（`Icons.AutoMirrored.Filled.ArrowForward`）提交胶囊按钮，另保留可选 `trailing` 槽位。`OnlineSearchScreen` 顶部 `SegmentedTabBar` 承载 4 个来源页签（综合 `ALL` / 作品 / B 站 / YouTube），均统一采用直接可输入的 `SearchField`（作品页尾部保留高级条件 `SearchComposer` 入口），并在跳过 `asmr.one` 时展示 `secondaryContainer` 一键重置条；已选作品搜索条件（标签/声优/社团 `SearchPieceChip`）采用扁平紧凑 `CircleShape` `secondaryContainer` 胶囊（视觉高约 `26.dp`，通过 `Surface(onClick)` 保留 `48.dp` 最小触控区）；「综合」页按作品、B 站、YouTube 三分区独立展示前 5 条预览与独立错误重试，绝不混排，每区「查看全部」以单次可消费 `(token, query)` 交接至目标页签；开启历史隐私开关时展示最近搜索胶囊条（作品搜索历史收纳在 `SearchComposer` 组合检索页内，综合/B 站/YouTube 留在搜索栏下方）。

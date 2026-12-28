@@ -260,10 +260,12 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         }
         if (dlsiteMode != DlsiteDownloadMode.ARCHIVE && !path.isNullOrBlank() && File(path).isFile) {
             if (center.stagingOps.isStagedPath(path)) {
-                return center.stagingOps.stagingLock(path).withLock {
+                val retried = center.stagingOps.stagingLock(path).withLock {
                     center.stagingOps.holdStaged(path)
                     try {
+                        // A sweep may have won before the lease, while the path mutex was busy.
                         val file = File(path)
+                        if (!file.isFile) return@withLock null
                         val fingerprint = sha256(file)
                         requireRetryAvailable(job, fingerprint)
                         requeueWithFile(job, fingerprint, path, submission, retry = true)
@@ -271,17 +273,19 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                         center.stagingOps.releaseStaged(path)
                     }
                 }
-            }
-            val snapshot = center.stagingOps.snapshotForRetry(File(path), job.id)
-            if (snapshot != null) {
-                val snapshotPath = snapshot.absolutePath
-                return try {
-                    val fingerprint = sha256(snapshot)
-                    requireRetryAvailable(job, fingerprint)
-                    requeueWithFile(job, fingerprint, snapshotPath, submission, retry = true)
-                } finally {
-                    center.stagingOps.releaseStaged(snapshotPath)
-                    withContext(NonCancellable) { center.stagingOps.sweepStaged() }
+                if (retried != null) return retried
+            } else {
+                val snapshot = center.stagingOps.snapshotForRetry(File(path), job.id)
+                if (snapshot != null) {
+                    val snapshotPath = snapshot.absolutePath
+                    return try {
+                        val fingerprint = sha256(snapshot)
+                        requireRetryAvailable(job, fingerprint)
+                        requeueWithFile(job, fingerprint, snapshotPath, submission, retry = true)
+                    } finally {
+                        center.stagingOps.releaseStaged(snapshotPath)
+                        withContext(NonCancellable) { center.stagingOps.sweepStaged() }
+                    }
                 }
             }
         }

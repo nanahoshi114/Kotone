@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
@@ -102,13 +103,13 @@ class LibraryFilterSheetAndroidTest {
         compose.onNodeWithContentDescription("筛选").assertIsDisplayed().performClick()
         compose.onNodeWithText("来源").assertIsDisplayed()
         compose.onNodeWithText("显示条件").assertIsDisplayed()
-        compose.onNodeWithText("完成态").assertIsDisplayed()
-        compose.onNodeWithText("声优 · 社团 · 标签").assertIsDisplayed()
-        compose.onNodeWithText("B 站").assertIsDisplayed().performClick()
+        compose.onNodeWithText("完成态").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("声优 · 社团 · 标签").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("B 站").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("YouTube").assertIsDisplayed()
         compose.onNodeWithText("在线作品").assertIsDisplayed()
         compose.onNodeWithText("本地").assertIsDisplayed()
-        compose.onNodeWithText("仅看离线").assertIsDisplayed().performClick()
+        compose.onNodeWithText("仅看离线").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("关闭").performClick()
 
         compose.onNodeWithContentDescription("筛选，已启用 2 项").assertIsDisplayed()

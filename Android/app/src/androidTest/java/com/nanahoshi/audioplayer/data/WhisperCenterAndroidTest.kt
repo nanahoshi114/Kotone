@@ -20,6 +20,8 @@ import com.nanahoshi.audioplayer.playback.SubtitleSource
 import com.nanahoshi.audioplayer.playback.storedQueueRow
 import com.nanahoshi.audioplayer.withIsolatedApp
 import com.nanahoshi.audioplayer.youtube.YouTubeClient
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -28,6 +30,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -177,6 +180,97 @@ class WhisperCenterAndroidTest {
                 } finally {
                     source.delete()
                 }
+            }
+        }
+    }
+
+    // Use the real leases returned by staging, never extra holds that mask a missing lease.
+    private suspend fun WhisperStaging.duringSweeps(copy: suspend () -> File?): Pair<File, File> =
+        withTimeout(20_000) {
+            val start = CompletableDeferred<Unit>()
+            val copies = List(2) { async(Dispatchers.IO) { start.await(); copy() } }
+            val cleanup = async(Dispatchers.IO) {
+                start.await()
+                repeat(8) {
+                    sweepStaged()
+                    yield()
+                }
+            }
+            start.complete(Unit)
+            val files = copies.map { it.await() }
+            cleanup.await()
+            checkNotNull(files[0]) to checkNotNull(files[1])
+        }
+
+    @Test
+    fun concurrentStagingSurvivesInterleavedSweepsAndCleansUpEveryRound() = runBlocking {
+        Fixture().use { fixture ->
+            val ops = fixture.whisper.stagingOps
+            repeat(40) { round ->
+                val payload = ByteArray(400_000) { ((it * 31 + round * 17) % 251).toByte() }
+                val source = File(exposedCache(fixture.base), "stage-${UUID.randomUUID()}.bin")
+                try {
+                    source.writeBytes(payload)
+                    val uri = FileProvider.getUriForFile(
+                        fixture.base, "${fixture.base.packageName}.files", source,
+                    ).toString()
+                    val dest = File(ops.stagedFilePath(uri))
+                    val (first, second) = ops.duringSweeps { ops.stageContent(uri) }
+                    try {
+                        try {
+                            ops.sweepStaged()
+                            assertEquals(dest.canonicalPath, first.canonicalPath)
+                            assertEquals(dest.canonicalPath, second.canonicalPath)
+                            assertTrue("incomplete copy at $round", dest.readBytes().contentEquals(payload))
+                        } finally {
+                            ops.releaseStaged(first.absolutePath)
+                        }
+                        ops.sweepStaged()
+                        assertTrue("lost second lease at $round", dest.readBytes().contentEquals(payload))
+                    } finally {
+                        ops.releaseStaged(second.absolutePath)
+                    }
+                    ops.sweepStaged()
+                    assertFalse(dest.exists())
+                    assertTrue(dest.parentFile!!.listFiles()!!.isEmpty())
+                } finally {
+                    source.delete()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun concurrentRetrySnapshotsSurviveInterleavedSweepsAndCleanUp() = runBlocking {
+        Fixture().use { fixture ->
+            val ops = fixture.whisper.stagingOps
+            val payload = ByteArray(200_000) { ((it * 29 + 7) % 251).toByte() }
+            val source = File(exposedCache(fixture.base), "retry-${UUID.randomUUID()}.bin")
+            try {
+                source.writeBytes(payload)
+                repeat(30) { round ->
+                    val (first, second) = ops.duringSweeps { ops.snapshotForRetry(source, 1_000L + round) }
+                    try {
+                        try {
+                            assertTrue(first.canonicalPath != second.canonicalPath)
+                            ops.sweepStaged()
+                            assertTrue(first.readBytes().contentEquals(payload))
+                            assertTrue(second.readBytes().contentEquals(payload))
+                        } finally {
+                            ops.releaseStaged(first.absolutePath)
+                        }
+                        ops.sweepStaged()
+                        assertFalse(first.exists())
+                        assertTrue(second.readBytes().contentEquals(payload))
+                    } finally {
+                        ops.releaseStaged(second.absolutePath)
+                    }
+                    ops.sweepStaged()
+                    assertFalse(second.exists())
+                    assertTrue(source.readBytes().contentEquals(payload))
+                }
+            } finally {
+                source.delete()
             }
         }
     }

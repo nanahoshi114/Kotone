@@ -4,6 +4,8 @@ Kotone 是一款面向日语 ASMR 和同人音声听众的 Android 播放器。
 
 [下载 Kotone](#android-下载与安装) · [日中双语播放效果](#日中双语播放效果) · [反馈问题](https://github.com/nanahoshi114/Kotone/issues)
 
+[Android 1.8](https://github.com/nanahoshi114/Kotone/releases/tag/android-1.8) 新增横屏和大屏双栏、字幕单句编辑与离线检索，扩展章节和内嵌歌词支持，并提供可选的双声道峰值保护。
+
 ## 核心特点
 
 - **按作品整合多个来源**：用声优、社团或标签找作品，也可以直接输入 RJ 号。在线音轨、DLsite 已购原始包和手机里的文件可以在同一个作品页里切换，匹配的字幕也能跨来源使用。

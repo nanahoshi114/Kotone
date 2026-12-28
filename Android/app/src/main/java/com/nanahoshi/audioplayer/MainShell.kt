@@ -23,23 +23,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -64,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,6 +61,8 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.TranslateMark
+import com.nanahoshi.audioplayer.ui.adaptive.AdaptiveShell
+import com.nanahoshi.audioplayer.ui.adaptive.HingeSafeDock
 import com.nanahoshi.audioplayer.ui.asmr.OnlineSearchSource
 import com.nanahoshi.audioplayer.ui.asmr.PendingOnlineSearch
 import com.nanahoshi.audioplayer.ui.components.LocalActiveTopBarOwner
@@ -216,71 +207,89 @@ internal fun PlayerApp(
         },
     )
     SharedTransitionLayout {
-    CompositionLocalProvider(
-        LocalTopBarOverride provides topBarOverride,
-        LocalActiveTopBarOwner provides activeTopBarOwner,
-    ) {
-    Box(Modifier.fillMaxSize()) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            snackbarHost = { if (route != Routes.NowPlaying) SnackbarHost(snackbar) },
-            topBar = {
-                MainTopBar(
-                    visible = showTopBar,
-                    showSettingsAction = route == Routes.Mine,
-                    motion = motion,
-                    title = title,
-                    topBarOverride = topBarOverride,
-                    activeTopBarOwner = activeTopBarOwner,
-                    navController = navController,
-                )
-            },
-            bottomBar = {
-                MainBottomDock(
-                    showMiniPlayer = showMini,
-                    showNavBar = showNavBar,
-                    motion = motion,
-                    navController = navController,
-                    activeGraph = activeGraph,
-                )
-            },
-        ) { padding ->
-            val hostPadding = if (isEdgeToEdgeTopRoute(route)) {
-                val direction = LocalLayoutDirection.current
-                PaddingValues(
-                    start = padding.calculateStartPadding(direction),
-                    top = 0.dp,
-                    end = padding.calculateEndPadding(direction),
-                    bottom = padding.calculateBottomPadding(),
-                )
-            } else {
-                padding
+        val sharedTransition = this
+        CompositionLocalProvider(
+            LocalTopBarOverride provides topBarOverride,
+            LocalActiveTopBarOwner provides activeTopBarOwner,
+        ) {
+            AdaptiveShell(
+                showNavigation = showNavBar,
+                modifier = Modifier.fillMaxSize(),
+                allowPaneSplit = isEdgeToEdgeTopRoute(route),
+                rail = {
+                    MainNavigationRail(
+                        activeGraph = activeGraph,
+                        onNavigate = { item -> item.navigate(navController) },
+                    )
+                },
+            ) { useRail ->
+                Box(Modifier.fillMaxSize()) {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        snackbarHost = { if (route != Routes.NowPlaying) SnackbarHost(snackbar) },
+                        topBar = {
+                            MainTopBar(
+                                visible = showTopBar,
+                                showSettingsAction = route == Routes.Mine,
+                                motion = motion,
+                                title = title,
+                                topBarOverride = topBarOverride,
+                                activeTopBarOwner = activeTopBarOwner,
+                                navController = navController,
+                            )
+                        },
+                        bottomBar = {
+                            HingeSafeDock {
+                                with(sharedTransition) {
+                                    MainBottomDock(
+                                        showMiniPlayer = showMini,
+                                        showNavBar = showNavBar && !useRail,
+                                        useRail = useRail,
+                                        motion = motion,
+                                        navController = navController,
+                                        activeGraph = activeGraph,
+                                    )
+                                }
+                            }
+                        },
+                    ) { padding ->
+                        val hostPadding = if (isEdgeToEdgeTopRoute(route)) {
+                            val direction = LocalLayoutDirection.current
+                            PaddingValues(
+                                start = padding.calculateStartPadding(direction),
+                                top = 0.dp,
+                                end = padding.calculateEndPadding(direction),
+                                bottom = padding.calculateBottomPadding(),
+                            )
+                        } else {
+                            padding
+                        }
+                        AppNavHost(
+                            navController = navController,
+                            hostPadding = hostPadding,
+                            motion = motion,
+                            onlineSource = onlineSource,
+                            onOnlineSourceChange = { onlineSource = it },
+                            pendingOnlineSearch = pendingOnlineSearch,
+                            onConsumeOnlineSearch = { id -> if (pendingOnlineSearch?.id == id) pendingOnlineSearch = null },
+                            openOnlineSearch = { create -> openOnlineSearch(create) },
+                            clipboardController = clipboardController,
+                            onManualImport = clipboardImport::submitManualInput,
+                            offlineHubRequestToken = offlineHubRequestToken,
+                        )
+                    }
+                    if (route == Routes.NowPlaying) {
+                        SnackbarHost(
+                            hostState = snackbar,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = TopAppBarDefaults.TopAppBarExpandedHeight),
+                        )
+                    }
+                }
             }
-            AppNavHost(
-                navController = navController,
-                hostPadding = hostPadding,
-                motion = motion,
-                onlineSource = onlineSource,
-                onOnlineSourceChange = { onlineSource = it },
-                pendingOnlineSearch = pendingOnlineSearch,
-                onConsumeOnlineSearch = { id -> if (pendingOnlineSearch?.id == id) pendingOnlineSearch = null },
-                openOnlineSearch = { create -> openOnlineSearch(create) },
-                clipboardController = clipboardController,
-                onManualImport = clipboardImport::submitManualInput,
-                offlineHubRequestToken = offlineHubRequestToken,
-            )
         }
-        if (route == Routes.NowPlaying) {
-            SnackbarHost(
-                hostState = snackbar,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = TopAppBarDefaults.TopAppBarExpandedHeight),
-            )
-        }
-    }
-    }
     }
 }
 
@@ -370,6 +379,7 @@ private fun MainTopBar(
 private fun SharedTransitionScope.MainBottomDock(
     showMiniPlayer: Boolean,
     showNavBar: Boolean,
+    useRail: Boolean,
     motion: ShellMotion,
     navController: NavController,
     activeGraph: String,
@@ -391,83 +401,12 @@ private fun SharedTransitionScope.MainBottomDock(
                 )
             }
         }
-        AnimatedVisibility(visible = showNavBar, enter = motion.dockEnter, exit = motion.dockExit) {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = activeGraph == TabGraphs.Library,
-                    onClick = { navController.navigateTab(TabGraphs.Library, Routes.Library) },
-                    icon = {
-                        Icon(
-                            if (activeGraph == TabGraphs.Library) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic,
-                            contentDescription = null,
-                        )
-                    },
-                    label = {
-                        Text(
-                            stringResource(R.string.nav_library),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-                NavigationBarItem(
-                    selected = activeGraph == TabGraphs.Playlists,
-                    onClick = { navController.navigateTab(TabGraphs.Playlists, Routes.Playlists) },
-                    icon = {
-                        Icon(
-                            if (activeGraph == TabGraphs.Playlists) {
-                                Icons.AutoMirrored.Filled.QueueMusic
-                            } else {
-                                Icons.AutoMirrored.Outlined.QueueMusic
-                            },
-                            contentDescription = null,
-                        )
-                    },
-                    label = {
-                        Text(
-                            stringResource(R.string.nav_playlists),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-                NavigationBarItem(
-                    selected = activeGraph == TabGraphs.Online,
-                    onClick = { navController.navigateTab(TabGraphs.Online, Routes.Online) },
-                    icon = {
-                        Icon(
-                            if (activeGraph == TabGraphs.Online) Icons.Filled.Search else Icons.Outlined.Search,
-                            contentDescription = null,
-                        )
-                    },
-                    label = {
-                        Text(
-                            stringResource(R.string.nav_online),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-                NavigationBarItem(
-                    selected = activeGraph == TabGraphs.Mine,
-                    onClick = { navController.navigateTab(TabGraphs.Mine, Routes.Mine) },
-                    icon = {
-                        Icon(
-                            if (activeGraph == TabGraphs.Mine) Icons.Filled.Person else Icons.Outlined.Person,
-                            contentDescription = null,
-                        )
-                    },
-                    label = {
-                        Text(
-                            stringResource(R.string.nav_mine),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
+        // Do not leave a second, still-clickable set of destinations during the rail switch.
+        if (!useRail) {
+            AnimatedVisibility(visible = showNavBar, enter = motion.dockEnter, exit = motion.dockExit) {
+                MainNavigationBar(
+                    activeGraph = activeGraph,
+                    onNavigate = { item -> item.navigate(navController) },
                 )
             }
         }

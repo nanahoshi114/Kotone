@@ -99,6 +99,8 @@ internal fun AudioTuningSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
+        sheetGesturesEnabled = false,
     ) {
         ModalSheetHeader(
             title = stringResource(R.string.player_audio_tuning),

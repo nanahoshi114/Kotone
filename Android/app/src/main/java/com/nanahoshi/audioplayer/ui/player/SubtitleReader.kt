@@ -34,7 +34,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -66,9 +65,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.CollectionsBookmark
@@ -106,9 +103,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -259,40 +254,32 @@ internal fun SubtitleReader(
     onSaveCueEdit: (Int, String?, String?) -> Unit = { _, _, _ -> },
     onResetCueEdit: (Int) -> Unit = {},
     onDeleteUnmatchedEdit: (Long) -> Unit = {},
+    handleBack: Boolean = true,
+    state: SubtitleReaderState = rememberSubtitleReaderState(mediaId, editScopeKey, editRevision, displayOrdinals),
 ) {
-    BackHandler(onBack = onBack)
-    val listState = key(mediaId) { rememberLazyListState() }
-    val follow = remember(mediaId) { SubtitleFollowState() }
+    BackHandler(enabled = handleBack, onBack = onBack)
+    val listState = state.listState
+    val follow = state.follow
     val active = cues.indexAt(positionMs)
     val anchor = follow.anchorIndex(cues, positionMs)
     val autoTranslating = whisperJob?.let { TranslateMark.isActive(it.translateStatus) } == true
-    var placed by remember(mediaId) { mutableStateOf(false) }
+    var placed by state.placed
     var menu by remember { mutableStateOf(false) }
     var styleDialog by remember(mediaId) { mutableStateOf(false) }
     var embeddedLyricsDialog by remember(mediaId) { mutableStateOf(false) }
     var manageDialog by remember(mediaId) { mutableStateOf(false) }
-    var offsetBarExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
-    var searchExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
-    var searchQuery by rememberSaveable(mediaId) { mutableStateOf("") }
-    var matchCursor by remember(mediaId) { mutableIntStateOf(0) }
+    var offsetBarExpanded by state.offsetBarExpanded
+    var searchExpanded by state.searchExpanded
+    var searchQuery by state.searchQuery
+    var matchCursor by state.matchCursor
     var lineActionIndex by remember(mediaId, editScopeKey, editRevision, displayOrdinals) { mutableStateOf<Int?>(null) }
-    // Scope the saved-state slots too: rememberSaveable inputs alone reset live state,
-    // but do not validate a restored draft against a different track or base revision.
-    var editOrdinal by key(mediaId, editScopeKey, editRevision) {
-        rememberSaveable { mutableIntStateOf(-1) }
-    }
-    var editField by key(mediaId, editScopeKey, editRevision) {
-        rememberSaveable { mutableStateOf("") }
-    }
-    var editDraft by key(mediaId, editScopeKey, editRevision) {
-        rememberSaveable { mutableStateOf("") }
-    }
-    var unmatchedDialog by key(mediaId, editScopeKey, editRevision) {
-        rememberSaveable { mutableStateOf(false) }
-    }
-    var clipAnchorIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
-    var clipEndIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
-    var pendingClipBookmark by remember(mediaId) { mutableStateOf<List<SubtitleCue>?>(null) }
+    var editOrdinal by state.editOrdinal
+    var editField by state.editField
+    var editDraft by state.editDraft
+    var unmatchedDialog by state.unmatchedDialog
+    var clipAnchorIndex by state.clipAnchorIndex
+    var clipEndIndex by state.clipEndIndex
+    var pendingClipBookmark by state.pendingClipBookmark
     val clipSelectionActive = clipAnchorIndex != null && cues.isNotEmpty()
     val clipRange: IntRange? = if (clipSelectionActive) {
         val a = clipAnchorIndex!!.coerceIn(0, cues.lastIndex)
@@ -305,6 +292,7 @@ internal fun SubtitleReader(
         val next = !searchExpanded
         searchExpanded = next
         if (next) {
+            state.searchRequest.intValue++
             offsetBarExpanded = false
             clipAnchorIndex = null
             clipEndIndex = null
@@ -349,11 +337,12 @@ internal fun SubtitleReader(
             }
         }
     }
-    LaunchedEffect(searchMatches, safeMatchCursor, searchExpanded) {
-        if (!searchExpanded || searchMatches.isEmpty()) return@LaunchedEffect
-        val targetIndex = searchMatches[safeMatchCursor].cueIndex
+    LaunchedEffect(searchMatches, safeMatchCursor, searchExpanded, state.searchRequest.intValue) {
+        val request = state.searchRequest.intValue
+        if (!searchExpanded || searchMatches.isEmpty() || request == state.consumedSearchRequest) return@LaunchedEffect
+        state.consumedSearchRequest = request
         follow.onUserScroll()
-        listState.centerOn(targetIndex, animated = !reduce)
+        listState.centerOn(searchMatches[safeMatchCursor].cueIndex, animated = !reduce)
     }
     LaunchedEffect(anchor, cues, follow.following, mediaId) {
         if (!follow.following || anchor < 0) return@LaunchedEffect
@@ -555,17 +544,18 @@ internal fun SubtitleReader(
             },
         )
     }
-    pendingClipBookmark?.let { clipCues ->
+    if (pendingClipBookmark && clipRange != null) {
+        val clipCues = cues.subList(clipRange.first, clipRange.last + 1).toList()
         BookmarkEditDialog(
-            initialNote = "",
+            noteState = state.clipNote,
             title = stringResource(R.string.subtitle_clip_bookmark),
             onSave = { note ->
                 onBookmarkClip(clipCues, note)
-                pendingClipBookmark = null
+                pendingClipBookmark = false
                 clipAnchorIndex = null
                 clipEndIndex = null
             },
-            onDismiss = { pendingClipBookmark = null },
+            onDismiss = { pendingClipBookmark = false },
         )
     }
     if (compactEmbedded && offsetBarExpanded && canAdjustOffset) {
@@ -598,32 +588,37 @@ internal fun SubtitleReader(
                     .padding(horizontal = 8.dp, vertical = if (compactEmbedded) 0.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.Default.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.a11y_show_cover),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(MaterialTheme.shapes.small)
-                        .clickable(onClickLabel = stringResource(R.string.a11y_show_cover), onClick = onBack)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CoverImage(
-                        coverUri,
-                        size = 40.dp,
-                        shape = MaterialTheme.shapes.small,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = trackTitle.ifBlank { stringResource(R.string.player_subtitles) },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (handleBack) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.a11y_show_cover),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(onClickLabel = stringResource(R.string.a11y_show_cover), onClick = onBack)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CoverImage(
+                            coverUri,
+                            size = 40.dp,
+                            shape = MaterialTheme.shapes.small,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = trackTitle.ifBlank { stringResource(R.string.player_subtitles) },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    // Dual pane: the cover is already visible on the left.
+                    Spacer(Modifier.weight(1f))
                 }
                 if (cues.isNotEmpty() && !compactEmbedded) {
                     IconButton(onClick = ::toggleSearchBar) {
@@ -841,17 +836,20 @@ internal fun SubtitleReader(
                 onQueryChange = {
                     searchQuery = it
                     matchCursor = 0
+                    state.searchRequest.intValue++
                 },
                 matchCount = searchMatches.size,
                 currentIndex = safeMatchCursor,
                 onPrev = {
                     if (searchMatches.isNotEmpty()) {
                         matchCursor = (safeMatchCursor - 1 + searchMatches.size) % searchMatches.size
+                        state.searchRequest.intValue++
                     }
                 },
                 onNext = {
                     if (searchMatches.isNotEmpty()) {
                         matchCursor = (safeMatchCursor + 1) % searchMatches.size
+                        state.searchRequest.intValue++
                     }
                 },
                 onOpenLibrarySearch = onOpenLibrarySearch?.let { open -> { open(searchQuery.trim()) } },
@@ -911,7 +909,8 @@ internal fun SubtitleReader(
                             AppOutlinedButton(
                                 text = stringResource(R.string.subtitle_clip_bookmark),
                                 onClick = {
-                                    pendingClipBookmark = selectedCues.toList()
+                                    state.clipNote.value = ""
+                                    pendingClipBookmark = true
                                 },
                                 compact = true,
                             )

@@ -5,6 +5,7 @@ import com.nanahoshi.audioplayer.text.UserFacingException
 import com.nanahoshi.audioplayer.asmr.AsmrException
 import com.nanahoshi.audioplayer.asmr.AsmrErrorKind
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.ui.adaptive.ContiguousColumn
 import androidx.annotation.StringRes
 import com.nanahoshi.audioplayer.text.TextRef
 import androidx.compose.ui.res.stringResource
@@ -356,7 +357,7 @@ fun OnlineWorkScreen(
     val navigateBack = { if (viewModel.canGoUp()) viewModel.up() else onBack() }
     val retry = { viewModel.load(sourceId, context.onMeteredNetwork(), force = true, jaPost = jaPost) }
     if (facts == null) {
-        Column(Modifier.fillMaxSize()) {
+        ContiguousColumn {
             AppTopBar(title, onBack = navigateBack) {
                 if (viewModel.working || viewModel.busy) {
                     CircularProgressIndicator(Modifier.padding(end = 8.dp).size(20.dp))

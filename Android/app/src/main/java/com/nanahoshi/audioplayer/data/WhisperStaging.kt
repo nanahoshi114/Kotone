@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** 听写暂存文件、重试快照与 content URI 落盘。 */
 internal class WhisperStaging(private val center: WhisperCenter) {
     private val stagedRoot = File(center.appContext.filesDir, WHISPER_STAGING_DIRECTORY)
-    private val staging = ConcurrentHashMap<String, Int>()
+    private val leases = StagedFileLeases(stagedRoot)
     private val stagingLocks = ConcurrentHashMap<String, Mutex>()
 
     fun stagedFilePath(contentUri: String): String =
@@ -39,18 +39,17 @@ internal class WhisperStaging(private val center: WhisperCenter) {
         return try {
             stagingLock(key).withLock {
                 val ready = dest.isFile && dest.length() > 0L
-                val shared = (staging[key] ?: 0) > 1
+                val shared = leases.shared(key)
                 if (ready && (shared || stagedInUse(dest))) return@withLock dest
                 val input = center.appContext.contentResolver.openInputStream(Uri.parse(path))
                 if (input == null) {
                     releaseStaged(key)
                     return@withLock null
                 }
-                stagedRoot.mkdirs()
-                val temp = File.createTempFile("stage-", ".tmp", stagedRoot)
-                holdStaged(temp.absolutePath)
-                try {
-                    input.use { source ->
+                input.use { source ->
+                    stagedRoot.mkdirs()
+                    val temp = leases.createTemp("stage-")
+                    try {
                         temp.outputStream().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
@@ -60,18 +59,18 @@ internal class WhisperStaging(private val center: WhisperCenter) {
                                 output.write(buffer, 0, count)
                             }
                         }
+                        if (!temp.isFile || temp.length() <= 0L) {
+                            releaseStaged(key)
+                            return@withLock null
+                        }
+                        if (!temp.renameTo(dest)) {
+                            throw IOException("Failed to rename staged audio")
+                        }
+                        dest
+                    } finally {
+                        releaseStaged(temp.absolutePath)
+                        temp.delete()
                     }
-                    if (!temp.isFile || temp.length() <= 0L) {
-                        releaseStaged(key)
-                        return@withLock null
-                    }
-                    if (!temp.renameTo(dest)) {
-                        throw IOException("Failed to rename staged audio")
-                    }
-                    dest
-                } finally {
-                    releaseStaged(temp.absolutePath)
-                    temp.delete()
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -86,8 +85,7 @@ internal class WhisperStaging(private val center: WhisperCenter) {
     suspend fun snapshotForRetry(source: File, jobId: Long): File? {
         if (!source.isFile) return null
         stagedRoot.mkdirs()
-        val temp = File.createTempFile("retry-$jobId-", ".tmp", stagedRoot)
-        holdStaged(temp.absolutePath)
+        val temp = leases.createTemp("retry-$jobId-")
         val ext = source.extension.takeIf { it.isNotBlank() }?.let { ".$it" }.orEmpty()
         val target = File(stagedRoot, "retry-$jobId-${UUID.randomUUID()}$ext")
         return try {
@@ -128,16 +126,7 @@ internal class WhisperStaging(private val center: WhisperCenter) {
         return materialize(track.localUri)
     }
 
-    suspend fun sweepStaged() {
-        val kept = buildSet {
-            addAll(center.db.whisper().activeLocalPaths())
-            addAll(staging.keys)
-        }
-        val files = stagedRoot.listFiles() ?: return
-        for (file in files) {
-            if (shouldDeleteStagedCopy(file, stagedRoot, kept)) file.delete()
-        }
-    }
+    suspend fun sweepStaged() = leases.sweep { center.db.whisper().activeLocalPaths() }
 
     private suspend fun stagedInUse(dest: File): Boolean {
         val canonical = runCatching { dest.canonicalPath }.getOrDefault(dest.absolutePath)
@@ -153,19 +142,69 @@ internal class WhisperStaging(private val center: WhisperCenter) {
         return file.parentFile == root
     }
 
-    fun holdStaged(path: String) {
-        staging.compute(path) { _, count -> (count ?: 0) + 1 }
-    }
+    fun holdStaged(path: String) = leases.holdStaged(path)
 
-    fun releaseStaged(path: String) {
-        staging.compute(path) { _, count ->
-            val next = (count ?: 0) - 1
-            if (next <= 0) null else next
-        }
-    }
+    fun releaseStaged(path: String) = leases.releaseStaged(path)
 
     fun isFile(path: String?): Boolean =
         !path.isNullOrBlank() && path.startsWith("/") && File(path).isFile
+}
+
+/**
+ * A sweep must keep both the initial leases and every path acquired until it finishes.
+ * A job may commit to Room and release its lease after the query has read its snapshot.
+ * Never hold this monitor across Room, a path mutex, or streaming the audio.
+ */
+internal class StagedFileLeases(private val stagedRoot: File) {
+    private val counts = mutableMapOf<String, Int>()
+    private val sweeps = mutableSetOf<Sweep>()
+
+    // Only direct children are eligible. Match their names even if filesDir uses an alias.
+    private class Sweep(val protectedNames: MutableSet<String>)
+
+    @Synchronized
+    fun shared(path: String) = (counts[path] ?: 0) > 1
+
+    @Synchronized
+    fun createTemp(prefix: String): File {
+        val temp = File.createTempFile(prefix, ".tmp", stagedRoot)
+        holdStaged(temp.absolutePath)
+        return temp
+    }
+
+    @Synchronized
+    fun holdStaged(path: String) {
+        counts[path] = (counts[path] ?: 0) + 1
+        for (sweep in sweeps) sweep.protectedNames.add(File(path).name)
+    }
+
+    @Synchronized
+    fun releaseStaged(path: String) {
+        val count = counts[path] ?: return
+        if (count == 1) counts.remove(path) else counts[path] = count - 1
+    }
+
+    suspend fun sweep(activePaths: suspend () -> List<String>) {
+        val sweep = synchronized(this) {
+            Sweep(counts.keys.mapTo(mutableSetOf()) { File(it).name }).also { sweeps.add(it) }
+        }
+        try {
+            val kept = activePaths().toSet()
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            val files = stagedRoot.listFiles() ?: return
+            for (file in files) {
+                context.ensureActive()
+                if (!shouldDeleteStagedCopy(file, stagedRoot, kept)) continue
+                synchronized(this) {
+                    context.ensureActive()
+                    if (file.name !in sweep.protectedNames) file.delete()
+                }
+            }
+        } finally {
+            synchronized(this) { sweeps.remove(sweep) }
+        }
+    }
 }
 
 internal fun shouldDeleteStagedCopy(file: File, root: File, kept: Set<String>): Boolean {

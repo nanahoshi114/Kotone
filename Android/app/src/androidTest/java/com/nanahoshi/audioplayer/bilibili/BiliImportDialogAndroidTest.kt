@@ -36,7 +36,10 @@ class BiliImportDialogAndroidTest {
         compose.onNodeWithText("分开导入").performClick()
         compose.onNodeWithText("已选", substring = true).performClick()
         compose.onNodeWithText("按此方式导入").assertIsNotEnabled()
-        compose.onNodeWithText("P2 · two").performClick()
+        // In landscape the second part may not have been composed yet.
+        val secondPart = hasText("P2 · two")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(secondPart)
+        compose.onNode(secondPart).assertIsDisplayed().performClick()
         compose.onNodeWithText("按此方式导入").assertIsEnabled().performClick()
         compose.runOnIdle {
             assertEquals(listOf(listOf(singlePart), listOf(parts[1])), imported!!.map { it.parts })

@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.ui.bilibili
 
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.ui.adaptive.ContiguousColumn
 import com.nanahoshi.audioplayer.text.TextRef
 import androidx.compose.ui.res.stringResource
 import android.app.Application
@@ -224,7 +225,7 @@ fun BiliVideoScreen(
     val title = stringResource(R.string.bilibili_video_title)
     val folder = viewModel.folder
     if (folder == null) {
-        Column(Modifier.fillMaxSize()) {
+        ContiguousColumn {
             AppTopBar(title, onBack = onBack)
             LoadingState(stringResource(R.string.bilibili_reading_video))
         }

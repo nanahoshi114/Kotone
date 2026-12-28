@@ -632,6 +632,7 @@ internal fun PlayerQuickBar(
                 BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             },
             modifier = Modifier
+                .weight(1f, fill = false)
                 .heightIn(min = 48.dp)
                 .pressScale(interaction)
                 .semantics {

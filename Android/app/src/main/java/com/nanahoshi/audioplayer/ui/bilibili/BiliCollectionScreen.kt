@@ -2,6 +2,7 @@ package com.nanahoshi.audioplayer.ui.bilibili
 
 import com.nanahoshi.audioplayer.bilibili.BiliCollectionKind
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.ui.adaptive.ContiguousColumn
 import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -90,7 +91,7 @@ fun BiliCollectionScreen(
     val selecting = model.selected.isNotEmpty()
     val error = model.error
     if (collection == null) {
-        Column(Modifier.fillMaxSize()) {
+        ContiguousColumn {
             AppTopBar(stringResource(R.string.bilibili_collection_fallback), onBack = back)
             if (error != null) ErrorState(error, onRetry = { model.open(initial, playlistId) })
             else LoadingState()

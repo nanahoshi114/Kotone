@@ -317,7 +317,7 @@
     <string name="subtitle_edit_translation_title">编辑译文</string>
     <string name="subtitle_edit_original_label">字幕原文</string>
     <string name="subtitle_edit_translation_label">字幕译文</string>
-    <string name="subtitle_edit_translation_clear_hint">留空表示清除这句的译文。</string>
+    <string name="subtitle_edit_translation_clear_hint">留空清除译文</string>
     <string name="subtitle_edit_original_required">原文不能为空</string>
     <string name="subtitle_edit_generated_shared_notice">生成字幕的本地编辑会保存在本机，并在使用相同音频指纹的字幕间共享，不会修改原始字幕文件。</string>
     <string name="subtitle_edit_badge">已编辑</string>

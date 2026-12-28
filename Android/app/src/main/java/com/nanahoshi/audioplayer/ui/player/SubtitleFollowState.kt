@@ -6,8 +6,8 @@ import androidx.compose.runtime.setValue
 import com.nanahoshi.audioplayer.playback.SubtitleCue
 
 /** Only user scrolling pauses following; seeks and automatic centering leave this mode alone. */
-internal class SubtitleFollowState {
-    var following by mutableStateOf(true)
+internal class SubtitleFollowState(initialFollowing: Boolean = true) {
+    var following by mutableStateOf(initialFollowing)
         private set
 
     fun onUserScroll() { following = false }

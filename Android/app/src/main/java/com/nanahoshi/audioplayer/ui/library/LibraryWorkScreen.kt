@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.ui.library
 
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.ui.adaptive.ContiguousColumn
 import androidx.compose.ui.res.stringResource
 import com.nanahoshi.audioplayer.ui.asmr.workLabel
 import androidx.activity.compose.BackHandler
@@ -205,7 +206,7 @@ fun LibraryWorkScreen(
     val inheritedHiddenLabel = stringResource(R.string.library_entry_inherited_hidden_badge)
     val pageState = rememberScrollState()
     if (workMissing || headerFolder == null || facts == null) {
-        Column(Modifier.fillMaxSize()) {
+        ContiguousColumn {
             AppTopBar(title, onBack = { leaveOrUp() })
             if (workMissing) {
                 EmptyState(

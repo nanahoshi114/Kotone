@@ -70,6 +70,8 @@ internal fun BookmarksSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
+        sheetGesturesEnabled = false,
     ) {
         ModalSheetHeader(
             title = stringResource(R.string.player_bookmarks),

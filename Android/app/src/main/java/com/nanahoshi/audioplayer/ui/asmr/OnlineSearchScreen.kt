@@ -570,7 +570,7 @@ internal fun SearchHistoryBar(
 }
 
 @Composable
-private fun SearchPieceChip(
+internal fun SearchPieceChip(
     label: String,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
@@ -590,7 +590,10 @@ private fun SearchPieceChip(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+            // LazyRow measures items with unbounded width. Bound the row before allocating
+            // remaining space to the label, or its weight can yield zero beside the close icon.
+            modifier = Modifier.widthIn(max = 280.dp)
+                .padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
         ) {
             Text(
                 text = label,
