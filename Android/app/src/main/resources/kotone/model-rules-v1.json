@@ -1,6 +1,16 @@
 {
   "schema": 1,
-  "version": 1,
+  "version": 2,
+  "recommendations": {
+    "GOOGLE": {
+      "whisper": ["gemini-4-hydrogen", "gemini-helium"],
+      "translation": ["gemini-4-hydrogen", "gemini-helium"]
+    },
+    "QWEN": {
+      "whisper": ["qwen-audio-4-asr", "qwen-audio-3.1-asr-flash-filetrans"],
+      "translation": ["qwen4-max", "deepseek-v4.1-flash-1214"]
+    }
+  },
   "models": [
     {
       "service": "GOOGLE",
