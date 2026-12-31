@@ -46,6 +46,8 @@ class WorkBrowserAndroidTest {
         lateinit var scope: CoroutineScope
         compose.setContent {
             scope = rememberCoroutineScope()
+            // Bind the row count to the same composition as the folder state.
+            val rows = count.value
             MaterialTheme {
                 WorkFileBrowser(
                     state = location.value,
@@ -54,32 +56,35 @@ class WorkBrowserAndroidTest {
                     header = {},
                     controls = {},
                 ) {
-                    items(count.value) { Text("文件 $it", Modifier.height(48.dp)) }
+                    items(rows) { Text("文件 $it", Modifier.height(48.dp)) }
                 }
             }
         }
         compose.runOnIdle { scope.launch { parent.scrollToItem(30) } }
         compose.waitUntil { parent.firstVisibleItemIndex == 30 }
         val fullViewport = compose.runOnIdle { parent.layoutInfo.viewportSize.height }
-        compose.runOnIdle {
-            location.value = child
-            count.value = 2
+        repeat(3) {
+            compose.runOnIdle {
+                location.value = child
+                count.value = 2
+            }
+            compose.onNodeWithText("文件 0").assertIsDisplayed()
+            compose.runOnIdle {
+                assertTrue(fullViewport > 0)
+                assertEquals(fullViewport, child.layoutInfo.viewportSize.height)
+                assertEquals(30, parent.firstVisibleItemIndex)
+                location.value = parent
+                loading.value = true
+            }
+            compose.onNodeWithText(strings.getString(R.string.stored_loading)).assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(30, parent.firstVisibleItemIndex)
+                loading.value = false
+                count.value = 80
+            }
+            compose.onNodeWithText("文件 30").assertIsDisplayed()
+            compose.runOnIdle { assertEquals(30, parent.firstVisibleItemIndex) }
         }
-        compose.onNodeWithText("文件 0").assertIsDisplayed()
-        compose.runOnIdle {
-            assertTrue(fullViewport > 0)
-            assertEquals(fullViewport, child.layoutInfo.viewportSize.height)
-            location.value = parent
-            loading.value = true
-        }
-        compose.onNodeWithText(strings.getString(R.string.stored_loading)).assertIsDisplayed()
-        compose.runOnIdle {
-            assertEquals(30, parent.firstVisibleItemIndex)
-            loading.value = false
-            count.value = 80
-        }
-        compose.onNodeWithText("文件 30").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(30, parent.firstVisibleItemIndex) }
     }
 
     @Test

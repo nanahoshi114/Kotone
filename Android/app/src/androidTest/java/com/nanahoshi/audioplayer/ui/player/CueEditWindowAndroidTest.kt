@@ -1,9 +1,12 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -32,13 +35,16 @@ class CueEditWindowAndroidTest {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
                 MaterialTheme {
-                    CueEditContent(
-                        true, draft.value, null, 0L, false,
-                        onChange = { draft.value = it },
-                        onSave = { saved = draft.value },
-                        onDismiss = {},
-                        modifier = Modifier.requiredSize(660.dp, height.value.dp),
-                    )
+                    // Match the dialog host: only the editor shrinks, not the focused Compose root.
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CueEditContent(
+                            true, draft.value, null, 0L, false,
+                            onChange = { draft.value = it },
+                            onSave = { saved = draft.value },
+                            onDismiss = {},
+                            modifier = Modifier.requiredSize(660.dp, height.value.dp),
+                        )
+                    }
                 }
             }
         }
@@ -57,6 +63,57 @@ class CueEditWindowAndroidTest {
             height.value = 360
         }
         field.assertIsFocused().assertTextContains("edited")
+    }
+
+    @Test fun obstructingImeCannotExposeTinyActionsOrDiscardDraft() {
+        val height = mutableStateOf(97)
+        val draft = mutableStateOf("before")
+        var saves = 0
+        var dismissals = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CueEditContent(
+                            true, draft.value, null, 0L, false,
+                            onChange = { draft.value = it },
+                            onSave = { saves++ },
+                            onDismiss = { dismissals++ },
+                            modifier = Modifier.requiredSize(660.dp, height.value.dp).testTag("ime-space"),
+                        )
+                    }
+                }
+            }
+        }
+        val field = compose.onNode(hasSetTextAction())
+        val cancel = compose.onNodeWithText(context.getString(R.string.common_cancel))
+        val save = compose.onNodeWithText(context.getString(R.string.common_save))
+        field.performClick().performTextReplacement("draft")
+        for (obstructed in listOf(10, 47)) {
+            compose.runOnIdle { height.value = obstructed }
+            // Density is fixed to 1 above. Only the visible clip can be shorter, not the field.
+            field.assertIsFocused()
+            assertTrue(field.fetchSemanticsNode().size.height >= 48)
+            save.assertDoesNotExist()
+            cancel.assertDoesNotExist()
+            compose.onNodeWithTag("ime-space").performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(0, saves)
+                assertEquals(0, dismissals)
+                assertEquals("draft", draft.value)
+                height.value = 97
+            }
+            field.assertIsDisplayed().assertIsFocused().assertTextContains("draft")
+            for (node in listOf(field, cancel, save)) {
+                val bounds = node.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertTrue(bounds.height >= 48f && bounds.width >= 48f)
+            }
+        }
+        save.performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(1, saves)
+            assertEquals(0, dismissals)
+        }
     }
 
     @Test fun narrowShortWindowRetainsAccessibleActionsAndValidation() {

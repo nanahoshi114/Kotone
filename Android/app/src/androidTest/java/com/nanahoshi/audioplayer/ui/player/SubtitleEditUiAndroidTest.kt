@@ -1,5 +1,7 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -11,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -25,6 +28,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nanahoshi.audioplayer.R
@@ -111,11 +116,40 @@ class SubtitleEditUiAndroidTest {
     private fun editorText(): String = compose.onNode(hasSetTextAction())
         .fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
 
+    private fun assertEditorTitle(titleRes: Int) {
+        // A short IME viewport keeps the pane title but intentionally omits the heading.
+        // Check the active editor first, then require its visible heading with the IME down.
+        val title = resource(titleRes)
+        val field = compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        val dialog = field.fetchSemanticsNode().root as View
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, title))
+            .assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.runOnUiThread { dialog.hasWindowFocus() } }
+        var requested = false
+        var hiddenSince = 0L
+        compose.waitUntil(5_000) {
+            compose.runOnUiThread {
+                val visible = ViewCompat.getRootWindowInsets(dialog)
+                    ?.isVisible(WindowInsetsCompat.Type.ime()) ?: return@runOnUiThread false
+                if (visible && !requested) {
+                    checkNotNull(dialog.context.getSystemService(InputMethodManager::class.java))
+                        .hideSoftInputFromWindow(dialog.windowToken, 0)
+                    requested = true
+                }
+                val now = android.os.SystemClock.uptimeMillis()
+                if (visible) hiddenSince = 0L else if (hiddenSince == 0L) hiddenSince = now
+                !visible && now - hiddenSince >= 300
+            }
+        }
+        compose.onNodeWithText(title).assertIsDisplayed()
+        field.assertIsDisplayed()
+    }
+
     private fun openLongPressEdit(line: String, actionRes: Int, editorTitleRes: Int) {
         compose.onNodeWithText(line).performTouchInput { longClick() }
         compose.onNodeWithText(resource(R.string.subtitle_line_action_title)).assertIsDisplayed()
         compose.onNodeWithText(resource(actionRes)).assertIsDisplayed().performClick()
-        compose.onNodeWithText(resource(editorTitleRes)).assertIsDisplayed()
+        assertEditorTitle(editorTitleRes)
     }
 
     @Test
@@ -198,7 +232,7 @@ class SubtitleEditUiAndroidTest {
         )
         compose.onNode(hasSetTextAction()).performTextReplacement("draft for track A")
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText(resource(R.string.subtitle_edit_original_title)).assertIsDisplayed()
+        assertEditorTitle(R.string.subtitle_edit_original_title)
         assertEquals("draft for track A", editorText())
 
         compose.runOnIdle { track.value = projectedTrackB() }
@@ -213,7 +247,7 @@ class SubtitleEditUiAndroidTest {
         assertEquals("fresh cue", editorText())
         compose.onNode(hasSetTextAction()).performTextReplacement("draft for track B")
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText(resource(R.string.subtitle_edit_original_title)).assertIsDisplayed()
+        assertEditorTitle(R.string.subtitle_edit_original_title)
         assertEquals("draft for track B", editorText())
         compose.onNodeWithText(resource(R.string.common_save)).assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf(SavedCueEdit(1, "draft for track B", null)), saved) }

@@ -381,16 +381,27 @@ fun OnlineWorkScreen(
     }
 
     val pageState = rememberScrollState()
+    // Read the directory rows and article selection alongside browserListState(). An outgoing
+    // lazy list can still be measured after the VM switches to a shorter child or clears a listing.
+    val nodeFolders = viewModel.nodeFolders
+    val nodeFiles = viewModel.nodeFiles
+    val playFolders = viewModel.playFolders
+    val playFiles = viewModel.playFiles
+    val libraryFolders = viewModel.libraryFolders
+    val libraryEntries = viewModel.libraryEntries
+    val jaPosts = viewModel.jaPosts
+    val selectedPost = viewModel.jaSelected
+    val jaMedia = viewModel.jaArticle?.media.orEmpty()
     val foldersEmpty = when {
-        viewModel.showPlay -> viewModel.playFolders.isEmpty()
-        viewModel.usingLibrary -> viewModel.libraryFolders.isEmpty()
-        viewModel.work != null -> viewModel.nodeFolders.isEmpty()
+        viewModel.showPlay -> playFolders.isEmpty()
+        viewModel.usingLibrary -> libraryFolders.isEmpty()
+        viewModel.work != null -> nodeFolders.isEmpty()
         else -> true
     }
     val filesEmpty = when {
-        viewModel.showPlay -> viewModel.playFiles.isEmpty()
-        viewModel.usingLibrary -> viewModel.libraryEntries.isEmpty()
-        viewModel.work != null -> viewModel.nodeFiles.isEmpty()
+        viewModel.showPlay -> playFiles.isEmpty()
+        viewModel.usingLibrary -> libraryEntries.isEmpty()
+        viewModel.work != null -> nodeFiles.isEmpty()
         else -> true
     }
     ImmersiveWorkScaffold(
@@ -399,7 +410,7 @@ fun OnlineWorkScreen(
         bottomPadding = PaddingValues(bottom = 24.dp),
         loading = when {
             viewModel.fileSource == WorkFileSource.JAPANESE_ASMR ->
-                viewModel.jaSelected == null && viewModel.jaPosts.isEmpty() &&
+                selectedPost == null && jaPosts.isEmpty() &&
                     (!viewModel.jaChecked || viewModel.jaLoading)
             else -> (viewModel.libraryLoading || viewModel.busy) && foldersEmpty && filesEmpty
         },
@@ -495,7 +506,7 @@ fun OnlineWorkScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
-            if (!viewModel.isTranslationParent && viewModel.jaChecked && viewModel.jaPosts.isEmpty()) {
+            if (!viewModel.isTranslationParent && viewModel.jaChecked && jaPosts.isEmpty()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -536,9 +547,8 @@ fun OnlineWorkScreen(
         },
     ) {
         if (viewModel.fileSource == WorkFileSource.JAPANESE_ASMR && !viewModel.usingLibrary) {
-            val selected = viewModel.jaSelected
-            if (selected == null) {
-                items(viewModel.jaPosts, key = { it.postId }) { post ->
+            if (selectedPost == null) {
+                items(jaPosts, key = { it.postId }) { post ->
                     OnlineFolderRow(listOfNotNull(post.title, post.publishedAt).joinToString(" · "), post.coverUri, false) {
                         viewModel.openJaPost(post)
                     }
@@ -550,10 +560,10 @@ fun OnlineWorkScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(listOfNotNull(selected.title, selected.publishedAt).joinToString(" · "), Modifier.weight(1f))
+                        Text(listOfNotNull(selectedPost.title, selectedPost.publishedAt).joinToString(" · "), Modifier.weight(1f))
                         AppOutlinedButton(
                             text = stringResource(R.string.online_refresh_ja),
-                            onClick = { viewModel.openJaPost(selected, refresh = true) },
+                            onClick = { viewModel.openJaPost(selectedPost, refresh = true) },
                             compact = true,
                             leadingIcon = Icons.Default.Refresh,
                         )
@@ -565,11 +575,11 @@ fun OnlineWorkScreen(
                         if (jaVerificationPage != null) {
                             JapaneseAsmrVerificationState(jaVerificationPage, verifyJapaneseAsmr)
                         } else {
-                            ErrorState(details, { viewModel.openJaPost(selected, refresh = true) })
+                            ErrorState(details, { viewModel.openJaPost(selectedPost, refresh = true) })
                         }
                     }
                 }
-                if (!viewModel.saved && viewModel.jaArticle?.media?.isNotEmpty() == true) {
+                if (!viewModel.saved && jaMedia.isNotEmpty()) {
                     item(key = "ja_download_hint") {
                         Text(
                             stringResource(R.string.online_add_before_download),
@@ -578,10 +588,10 @@ fun OnlineWorkScreen(
                         )
                     }
                 }
-                items(viewModel.jaArticle?.media.orEmpty(), key = { it.key }) { media ->
+                items(jaMedia, key = { it.key }) { media ->
                     OnlineTrackRow(
                         title = media.title,
-                        coverUrl = selected.coverUri,
+                        coverUrl = selectedPost.coverUri,
                         artist = facts.circle.ifBlank { facts.sourceId },
                         durationMs = null,
                         source = TrackSource.JAPANESE_ASMR,
@@ -625,10 +635,10 @@ fun OnlineWorkScreen(
             }
         } else {
             if (viewModel.showPlay) {
-                itemsIndexed(viewModel.playFolders, key = { index, entry -> "play-folder-$index-${entry.title}" }) { _, entry ->
+                itemsIndexed(playFolders, key = { index, entry -> "play-folder-$index-${entry.title}" }) { _, entry ->
                     OnlineFolderRow(entry.title, null, work = false) { viewModel.openPlay(entry) }
                 }
-                itemsIndexed(viewModel.playFiles, key = { index, entry -> "play-file-$index-${entry.title}" }) { _, entry ->
+                itemsIndexed(playFiles, key = { index, entry -> "play-file-$index-${entry.title}" }) { _, entry ->
                     val audio = entry.audio
                     if (audio != null) {
                         OnlineTrackRow(
@@ -648,12 +658,12 @@ fun OnlineWorkScreen(
                     }
                 }
             } else if (viewModel.usingLibrary) {
-                items(viewModel.libraryFolders, key = { "folder-${it.id}" }) { folder ->
+                items(libraryFolders, key = { "folder-${it.id}" }) { folder ->
                     OnlineFolderRow(folder.name, folder.coverUri, folder.asmrSourceId != null) {
                         viewModel.openLibraryFolder(folder)
                     }
                 }
-                items(viewModel.libraryEntries, key = { entry ->
+                items(libraryEntries, key = { entry ->
                     when (entry) {
                         is LibraryEntry.Audio -> "track-${entry.track.id}"
                         is LibraryEntry.File -> "file-${entry.file.id}"
@@ -679,10 +689,10 @@ fun OnlineWorkScreen(
                     }
                 }
             } else {
-                itemsIndexed(viewModel.nodeFolders, key = { index, node -> "node-folder-$index-${node.hash}-${node.title}" }) { _, node ->
+                itemsIndexed(nodeFolders, key = { index, node -> "node-folder-$index-${node.hash}-${node.title}" }) { _, node ->
                     OnlineFolderRow(node.title, null, work = false) { viewModel.openNode(node) }
                 }
-                itemsIndexed(viewModel.nodeFiles, key = { index, node -> "node-file-$index-${node.hash}-${node.title}" }) { _, node ->
+                itemsIndexed(nodeFiles, key = { index, node -> "node-file-$index-${node.hash}-${node.title}" }) { _, node ->
                     if (isAsmrAudio(node.type, node.title)) {
                         val savedFile = viewModel.asmrDownloaded(node)
                         OnlineTrackRow(

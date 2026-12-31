@@ -1,21 +1,34 @@
 package com.nanahoshi.audioplayer.data
 
 import android.database.sqlite.SQLiteException
+import android.util.Log
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.nanahoshi.audioplayer.AudioPlayerApplication
 import com.nanahoshi.audioplayer.IsolatedTestApp
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.db.AppDatabase
+import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleKind
+import com.nanahoshi.audioplayer.playback.PlayerClient
+import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
 import com.nanahoshi.audioplayer.playback.SubtitleSource
 import com.nanahoshi.audioplayer.withIsolatedApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -106,6 +119,7 @@ class SubtitleSearchStorageAndroidTest {
             )
             assertTrue(fixture.texts("fresh").isEmpty())
             assertFalse("restoring the source must rebuild its projection", restoredTrack == missingTrack)
+            fixture.log("source-remove-restore", restoreProfile, restoredTrack.cueCount)
         }
     }
 
@@ -118,6 +132,7 @@ class SubtitleSearchStorageAndroidTest {
             val beforeTrack = requireNotNull(dao.track(fixture.trackId))
             val beforeCues = dao.cuesForTrack(fixture.trackId)
             assertEquals(2, beforeCues.size)
+            fixture.log("derived-fault-setup", buildProfile, beforeCues.size)
 
             // Test-instance-only fault injection: RAISE(ABORT) rejects derived cue inserts for this
             // fixture track. It does not intercept files, tracks, or real storage exhaustion (ENOSPC).
@@ -165,6 +180,13 @@ class SubtitleSearchStorageAndroidTest {
             assertTrue(staleProfile.fallback)
             assertEquals(beforeTrack, dao.track(fixture.trackId))
             assertEquals(beforeCues, dao.cuesForTrack(fixture.trackId))
+            fixture.log(
+                "derived-fault-fallback",
+                fallbackProfile,
+                dao.cueCount(fixture.trackId),
+                rollback = beforeTrack == dao.track(fixture.trackId) &&
+                    beforeCues == dao.cuesForTrack(fixture.trackId),
+            )
 
             sql.execSQL("DROP TRIGGER $FAULT_TRIGGER")
             assertTrue("fault trigger must be removed", fixture.db.triggerSql(FAULT_TRIGGER) == null)
@@ -190,14 +212,118 @@ class SubtitleSearchStorageAndroidTest {
             val missingProfile = SubtitleSearchProfile()
             assertTrue(fixture.texts("alpha", missingProfile).isEmpty())
             assertFalse("recovered index must serve misses without fallback", missingProfile.fallback)
+            fixture.log("derived-fault-recovered", recoveryProfile, recoveredTrack.cueCount)
+        }
+    }
+
+    @Test fun cancelledSearchRethrowsWithoutFallbackOrNextQueryPollution() = runBlocking {
+        checkCancelledSearch(CancellationException("fixture cancellation"))
+    }
+
+    @Test fun pendingCallbackCancelsSearchJobWithoutFallbackOrStaleRows() = runBlocking {
+        checkCancelledSearch()
+    }
+
+    // The offset callback runs inside indexed(), before the first validation batch.
+    // Exercise both cancellation paths: a dependency throwing and an actual cancelled child.
+    private suspend fun checkCancelledSearch(injected: CancellationException? = null) {
+        var cancelNext: Job? = null
+        withSearchFixture(pending = {
+            cancelNext?.let { job ->
+                cancelNext = null
+                if (injected != null) throw injected
+                job.cancel()
+            }
+            emptyMap()
+        }) { fixture ->
+            val dao = fixture.db.subtitleSearch()
+            val buildProfile = SubtitleSearchProfile()
+            assertEquals(listOf("alpha original"), fixture.texts("alpha", buildProfile))
+            assertFalse(buildProfile.fallback)
+            val beforeTrack = requireNotNull(dao.track(fixture.trackId))
+            val beforeCues = dao.cuesForTrack(fixture.trackId)
+            fixture.subtitleFile.writeText(REPLACED_SUBTITLES)
+            val cancelProfile = SubtitleSearchProfile()
+            var caught: CancellationException? = null
+            coroutineScope {
+                val search = launch {
+                    cancelNext = requireNotNull(currentCoroutineContext()[Job])
+                    try {
+                        fixture.search("fresh", cancelProfile)
+                    } catch (error: CancellationException) {
+                        caught = error
+                    }
+                }
+                search.join()
+                if (injected == null) assertTrue("child job was not cancelled", search.isCancelled)
+            }
+            assertTrue("pending callback never ran", cancelNext == null)
+            assertTrue("cancelled search must not return a result", caught != null)
+            if (injected != null) assertSame("cancellation must propagate unchanged", injected, caught)
+            assertFalse("cancellation must not request fallback", cancelProfile.fallback)
+            assertEquals("cancelled rebuild must leave the old track row intact", beforeTrack, dao.track(fixture.trackId))
+            assertEquals("cancelled rebuild must leave old cue rows intact", beforeCues, dao.cuesForTrack(fixture.trackId))
+
+            val recoveryProfile = SubtitleSearchProfile()
+            val hits = withTimeout(5_000L) { fixture.texts("fresh", recoveryProfile) }
+            assertEquals(listOf("fresh replacement only"), hits)
+            assertFalse("next query must rebuild normally", recoveryProfile.fallback)
+            assertEquals(1, dao.cueCount(fixture.trackId))
+            val staleProfile = SubtitleSearchProfile()
+            assertTrue(fixture.texts("alpha", staleProfile).isEmpty())
+            assertFalse(staleProfile.fallback)
+            val stage = if (injected == null) "job-cancel-recovery" else "cancel-recovery"
+            fixture.log(stage, recoveryProfile, dao.cueCount(fixture.trackId))
+        }
+    }
+
+    @Test fun staleAndHiddenHitsAreRejectedWithoutPlayerDispatch() = runBlocking {
+        withSearchFixture { fixture ->
+            val initialProfile = SubtitleSearchProfile()
+            val initial = withContext(initialProfile) { fixture.repository.search("alpha") }.single()
+            assertFalse(initialProfile.fallback)
+            val playerRevision = fixture.player.coordinator.revisions.current()
+
+            fixture.subtitleFile.writeText(REPLACED_SUBTITLES)
+            assertFalse("stale text/revision must not jump", fixture.repository.jumpToHit(initial))
+            assertEquals(
+                "stale rejection must happen before player dispatch",
+                playerRevision,
+                fixture.player.coordinator.revisions.current(),
+            )
+
+            val freshProfile = SubtitleSearchProfile()
+            val fresh = withContext(freshProfile) { fixture.repository.search("fresh") }.single()
+            assertFalse(freshProfile.fallback)
+
+            assertTrue(fixture.hidden.setHidden(fixture.rootId, WorkEntryKind.TRACK, fixture.trackId, true))
+            val hiddenTrackProfile = SubtitleSearchProfile()
+            assertTrue(withContext(hiddenTrackProfile) { fixture.repository.search("fresh") }.isEmpty())
+            assertFalse(hiddenTrackProfile.fallback)
+            assertFalse("hidden track hit must not jump", fixture.repository.jumpToHit(fresh))
+            assertEquals(playerRevision, fixture.player.coordinator.revisions.current())
+            assertTrue(fixture.hidden.setHidden(fixture.rootId, WorkEntryKind.TRACK, fixture.trackId, false))
+            assertEquals(listOf(fixture.trackId), fixture.repository.search("fresh").map { it.trackId })
+
+            assertTrue(fixture.hidden.setHidden(fixture.rootId, WorkEntryKind.FOLDER, fixture.childId, true))
+            assertTrue(fixture.repository.search("fresh").isEmpty())
+            assertFalse("hidden folder hit must not jump", fixture.repository.jumpToHit(fresh))
+            assertEquals(playerRevision, fixture.player.coordinator.revisions.current())
+            assertTrue(fixture.hidden.setHidden(fixture.rootId, WorkEntryKind.FOLDER, fixture.childId, false))
+            assertEquals(listOf(fixture.trackId), fixture.repository.search("fresh").map { it.trackId })
         }
     }
 }
 
 private class SearchFixture(
-    app: IsolatedTestApp,
+    val app: IsolatedTestApp,
     val db: AppDatabase,
     val cache: SubtitleSearchCache,
+    val repository: SubtitleSearchRepository,
+    val hidden: HiddenWorkEntriesRepository,
+    val player: PlayerClient,
+    val rootId: Long,
+    val childId: Long,
     val trackId: Long,
     val subtitleFile: File,
 ) {
@@ -218,9 +344,21 @@ private class SearchFixture(
 
     suspend fun texts(query: String, profile: SubtitleSearchProfile? = null): List<String> =
         search(query, profile)[trackId].orEmpty().map { it.cue.text }
+
+    fun log(stage: String, profile: SubtitleSearchProfile, cues: Int, rollback: Boolean? = null) {
+        Log.i(
+            STORAGE_LOG_TAG,
+            "stage=$stage pathType=app-file-bound-lrc dbType=isolated-durable-db isolation=durable-no-backup-root " +
+                "usableBytes=${app.noBackupFilesDir.usableSpace} fallback=${profile.fallback} " +
+                "rollback=${rollback ?: "-"} cues=$cues",
+        )
+    }
 }
 
-private suspend fun withSearchFixture(block: suspend (SearchFixture) -> Unit) {
+private suspend fun withSearchFixture(
+    pending: () -> Map<SubtitleOffsetKey, Long> = { emptyMap() },
+    block: suspend (SearchFixture) -> Unit,
+) {
     withIsolatedApp(durable = true) { app ->
         val databaseFile = app.getDatabasePath(DATABASE_NAME)
         check(databaseFile.path.startsWith(app.root.path + File.separator)) {
@@ -228,6 +366,12 @@ private suspend fun withSearchFixture(block: suspend (SearchFixture) -> Unit) {
         }
         val db = Room.databaseBuilder(app, AppDatabase::class.java, DATABASE_NAME).build()
         try {
+            val rootId = db.folders().insert(
+                FolderEntity(name = "Work", position = 0, asmrWorkId = 123456L, asmrSourceId = "RJ01234567"),
+            )
+            val childId = db.folders().insert(
+                FolderEntity(parentId = rootId, name = "subtitles", position = 0),
+            )
             val directory = File(app.filesDir, "storage-fixture").apply {
                 check(mkdirs() || isDirectory)
             }
@@ -245,6 +389,7 @@ private suspend fun withSearchFixture(block: suspend (SearchFixture) -> Unit) {
                     cid = null,
                     page = null,
                     addedAt = 1L,
+                    folderId = childId,
                 ),
             )
             db.trackSubtitles().upsert(
@@ -256,8 +401,26 @@ private suspend fun withSearchFixture(block: suspend (SearchFixture) -> Unit) {
                 ),
             )
             val source = SubtitleSource(app, db, BilibiliClient(CredentialStore(app)), AsmrClient())
-            val cache = SubtitleSearchCache(db, source, pending = { emptyMap() })
-            block(SearchFixture(app, db, cache, trackId, subtitleFile))
+            val cache = SubtitleSearchCache(db, source, pending = pending)
+            val resolver = ContentIdentityResolver(app, db)
+            val hidden = HiddenWorkEntriesRepository(db, resolver)
+            val host = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AudioPlayerApplication
+            val player = host.graph.player
+            val repository = SubtitleSearchRepository(db, source, resolver, player, hidden)
+            block(
+                SearchFixture(
+                    app = app,
+                    db = db,
+                    cache = cache,
+                    repository = repository,
+                    hidden = hidden,
+                    player = player,
+                    rootId = rootId,
+                    childId = childId,
+                    trackId = trackId,
+                    subtitleFile = subtitleFile,
+                ),
+            )
         } finally {
             db.close()
         }
@@ -278,3 +441,4 @@ private const val REUSE_CUE_TRIGGER = "kotone_storage_test_reuse_cue_guard"
 private const val REUSE_GUARD_MESSAGE = "kotone_storage_test_reuse_write"
 private const val FAULT_TRIGGER = "kotone_storage_test_derived_cue_fault"
 private const val FAULT_MESSAGE = "kotone_storage_test_derived_cue_write"
+private const val STORAGE_LOG_TAG = "KotoneStorage"

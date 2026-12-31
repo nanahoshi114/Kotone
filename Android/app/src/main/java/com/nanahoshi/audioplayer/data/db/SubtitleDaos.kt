@@ -236,6 +236,15 @@ interface WhisperDao {
     @Query("UPDATE whisper_jobs SET status = 'FAILED', error = :error WHERE id = :id")
     suspend fun fail(id: Long, error: String)
 
+    @Query(
+        """
+        UPDATE whisper_jobs
+        SET status = 'FAILED', error = :error, remoteJobId = NULL, remoteSubmittedAt = NULL
+        WHERE id = :id AND status = 'RUNNING' AND remoteJobId IS NOT NULL
+        """,
+    )
+    suspend fun failEndedRemote(id: Long, error: String)
+
     @Query("UPDATE whisper_jobs SET status = 'FAILED', error = :error WHERE status IN ('QUEUED', 'RUNNING')")
     suspend fun failActive(error: String)
 
@@ -283,6 +292,28 @@ interface WhisperDao {
         endpoint: String?,
         skipTranslate: Boolean?,
         model: String?,
+        createdAt: Long = System.currentTimeMillis(),
+    ): Int
+
+    @Query(
+        """
+        UPDATE whisper_jobs
+        SET status = 'QUEUED', progress = 0, error = NULL,
+            translateStatus = NULL, progressSummary = NULL, createdAt = :createdAt, dismissedAt = NULL
+        WHERE id = :id AND status = 'FAILED'
+            AND fingerprint = :fingerprint
+            AND remoteJobId = :remoteJobId AND remoteSubmittedAt = :remoteSubmittedAt
+            AND model = :model AND endpoint = :endpoint
+            AND NOT EXISTS (SELECT 1 FROM subtitle_publications WHERE whisperJobId = :id)
+        """,
+    )
+    suspend fun requeueRemote(
+        id: Long,
+        fingerprint: String,
+        remoteJobId: String,
+        remoteSubmittedAt: Long,
+        model: String,
+        endpoint: String,
         createdAt: Long = System.currentTimeMillis(),
     ): Int
 

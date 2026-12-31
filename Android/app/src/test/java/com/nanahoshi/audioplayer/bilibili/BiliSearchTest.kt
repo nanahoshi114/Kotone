@@ -1,5 +1,7 @@
 package com.nanahoshi.audioplayer.bilibili
 
+import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.text.TextRef
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -169,5 +171,61 @@ class BiliSearchTest {
             state.cancel();assertFalse(state.loading);assertTrue(state.paused)
             gate.complete(Unit);state.loadMore();assertEquals(listOf("resumed"),state.items);assertFalse(state.paused)
         } finally { scope.cancel() }
+    }
+
+    @Test fun anonymousSearchChallengeDoesNotMasqueradeAsMissingResults() = runBlocking {
+        var calls = 0
+        val api = BiliSearchApi { _, _, _, _ ->
+            calls++
+            """{"code":0,"data":{"v_voucher":"synthetic-only"}}"""
+        }
+        for (video in listOf(true, false)) {
+            val failure = try {
+                if (video) api.videos("test", 1) else api.uploaders("test", 1)
+                error("Expected a verification error")
+            } catch (e: BilibiliException) {
+                e
+            }
+            assertEquals(biliSearchError(-403), failure.userText)
+        }
+        assertEquals(2, calls)
+    }
+
+    @Test fun searchMarkersRequireMissingResultsAndNonBlankStrings() = runBlocking {
+        suspend fun checkError(data: String, expected: Int) {
+            val api = BiliSearchApi { _, _, _, refresh ->
+                assertFalse(refresh)
+                """{"code":0,"data":$data}"""
+            }
+            try {
+                api.videos("test", 1)
+                fail("Expected error")
+            } catch (e: BilibiliException) {
+                assertEquals(0, e.code)
+                assertEquals(TextRef.Res(expected), e.userText)
+            }
+        }
+        for (key in listOf("v_voucher", "voucher", "captcha", "verify_url")) {
+            checkError("""{"result":null,"$key":"fixture"}""", R.string.bilibili_error_verify)
+        }
+        checkError("""{"risk_uuid":"fixture"}""", R.string.bilibili_error_rate_limited)
+        checkError("{}", R.string.bilibili_error_no_search_list)
+        checkError("""{"result":{},"voucher":"fixture"}""", R.string.bilibili_error_no_search_list)
+        for (value in listOf("null", "true", "0", "{}", "[]", """"  """", """"NULL"""")) {
+            checkError("""{"v_voucher":$value}""", R.string.bilibili_error_no_search_list)
+        }
+    }
+
+    @Test fun validAndEmptySearchResultsTakePrecedenceOverMarkers() = runBlocking {
+        for (fragment in listOf(""""numResults":0""", """"result":[]""", """"numResults":"0","result":null""")) {
+            val api = BiliSearchApi { _, _, _, _ -> """{"code":0,"data":{"voucher":"fixture",$fragment}}""" }
+            assertTrue(api.videos("x", 1).items.isEmpty())
+            assertTrue(api.uploaders("x", 1).items.isEmpty())
+        }
+        val api = BiliSearchApi { _, _, _, _ ->
+            """{"code":0,"data":{"v_voucher":"fixture","result":[{"bvid":"$bvid","mid":1}]}}"""
+        }
+        assertEquals(bvid, api.videos("x", 1).items.single().bvid)
+        assertEquals(1L, api.uploaders("x", 1).items.single().mid)
     }
 }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -491,10 +492,76 @@ class WhisperClientQwen3Test {
 
     @Test(timeout = 15_000)
     fun resultHttpFailureDoesNotRetryEvenWithRetryAfterZero() {
-        val response = Reply(503, """{"detail":"Worker unavailable"}""", mapOf("Retry-After" to "0"))
-        FixtureServer(listOf(succeeded, response, transcript)).use { server ->
-            assertEquals(TextRef.Raw("Worker unavailable"), server.expectFailure(job = remote).userText)
+        for (status in listOf(429, 500, 502)) {
+            val response = Reply(status, """{"detail":"Worker unavailable"}""", mapOf("Retry-After" to "0"))
+            FixtureServer(listOf(succeeded, response, transcript)).use { server ->
+                assertEquals(TextRef.Raw("Worker unavailable"), server.expectFailure(job = remote).userText)
+                assertEquals(listOf("GET $STATUS", "GET $RESULT"), server.routes)
+            }
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun retriesResult503And504WithTheNetworkBackoff() = runBlocking {
+        for (status in listOf(503, 504)) {
+            val report = reporter()
+            val snapshots = mutableListOf<TaskProgressSnapshot>()
+            FixtureServer(
+                listOf(
+                    succeeded,
+                    Reply(status, """{"detail":"Temporary"}""", mapOf("Retry-After" to "0")),
+                    Reply(status),
+                    transcript,
+                ),
+                onRequest = { snapshots += requireNotNull(report.snapshot()) },
+            ).use { server ->
+                assertEquals(cues, server.transcribe(report = report, job = remote))
+                assertEquals(listOf("GET $STATUS", "GET $RESULT", "GET $RESULT", "GET $RESULT"), server.routes)
+                assertEquals(listOf(0, 0, 1, 2), snapshots.map { it.summary.retries })
+                assertEquals(ProgressPhase.FETCHING_RESULT, snapshots.last().summary.phase)
+            }
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun result503RetriesShareThePollingBudgetAndEndInTimeout() {
+        val timeout = TextRef.Res(R.string.whisper_error_timeout)
+        val report = reporter()
+        FixtureServer(listOf(succeeded) + List(50) { Reply(503) }).use { server ->
+            assertEquals(
+                timeout,
+                server.expectFailure(report = report, job = remote, pollTimeoutMs = 300, backoffDelaysMs = longArrayOf(50)).userText,
+            )
+            assertEquals("GET $STATUS", server.routes.first())
+            val resultRequests = server.routes.count { it == "GET $RESULT" }
+            assertTrue("Expected bounded result retries, got $resultRequests", resultRequests in 2..10)
+            assertEquals(List(resultRequests) { "GET $RESULT" }, server.routes.drop(1))
+            val recordedRetries = requireNotNull(report.snapshot()).summary.retries
+            assertTrue("Expected one retry per backoff, got $recordedRetries for $resultRequests requests",
+                recordedRetries == resultRequests || recordedRetries == resultRequests - 1)
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun cancellingDuringResult503BackoffStopsWithoutAnotherRequest() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val report = reporter()
+        FixtureServer(
+            listOf(succeeded, Reply(503), transcript),
+            onRequest = { if (it.path == RESULT) started.complete(Unit) },
+        ).use { server ->
+            val task = async {
+                server.transcribe(report = report, job = remote, backoffDelaysMs = longArrayOf(60_000))
+            }
+            withTimeout(3_000L) { started.await() }
+            withTimeout(3_000L) {
+                while (report.snapshot()?.summary?.retries != 1) delay(5)
+            }
+            task.cancelAndJoin()
+            val failure = runCatching { withTimeout(3_000L) { task.await() } }.exceptionOrNull()
+            assertTrue(failure is CancellationException)
             assertEquals(listOf("GET $STATUS", "GET $RESULT"), server.routes)
+            assertEquals(1, report.snapshot()?.summary?.retries)
         }
     }
 
@@ -565,13 +632,18 @@ class WhisperClientQwen3Test {
                 assertEquals(listOf("GET $STATUS"), server.routes)
             }
         }
-        for (reply in listOf(Reply(202), null)) {
+        for (reply in listOf(Reply(202), null, Reply(503), Reply(504))) {
             val report = reporter()
             FixtureServer(listOf(succeeded, reply, transcript)).use { server ->
                 assertEquals(timeout, server.expectFailure(report = report, job = remote, submittedAt = 0).userText)
                 assertEquals(listOf("GET $STATUS", "GET $RESULT"), server.routes)
-                val phase = if (reply == null) ProgressPhase.FETCHING_RESULT else ProgressPhase.REMOTE_RUNNING
+                val phase = if (reply == null || reply.code == 503 || reply.code == 504) {
+                    ProgressPhase.FETCHING_RESULT
+                } else {
+                    ProgressPhase.REMOTE_RUNNING
+                }
                 assertEquals(phase, report.snapshot()?.summary?.phase)
+                assertEquals(0, report.snapshot()?.summary?.retries)
             }
         }
         FixtureServer(listOf(succeeded, transcript)).use { server ->
@@ -637,6 +709,8 @@ class WhisperClientQwen3Test {
         job: Qwen3RemoteJob? = null,
         submittedAt: Long? = null,
         calls: InflightCalls = InflightCalls(),
+        pollTimeoutMs: Long = 5_000,
+        backoffDelaysMs: LongArray = longArrayOf(1, 2, 3, 4),
         onSubmitted: suspend (Qwen3RemoteJob, Long) -> Unit = { _, _ -> },
     ): List<WhisperCue> {
         val root = OkHttpClient.Builder().addInterceptor { chain ->
@@ -648,8 +722,8 @@ class WhisperClientQwen3Test {
         }.build()
         val client = WhisperClient(
             { canonicalWhisperEndpoint(base, WHISPER_MODEL_QWEN3) to TOKEN },
-            calls, root, pollIntervalMs = 1, pollTimeoutMs = 5_000, recoveryGraceMs = 3_000,
-            backoffDelaysMs = longArrayOf(1, 2, 3, 4), clockMs = { NOW },
+            calls, root, pollIntervalMs = 1, pollTimeoutMs = pollTimeoutMs, recoveryGraceMs = 3_000,
+            backoffDelaysMs = backoffDelaysMs, clockMs = { NOW },
         )
         try {
             return client.transcribeQwen3(
@@ -667,8 +741,10 @@ class WhisperClientQwen3Test {
         report: TaskReporter? = null,
         job: Qwen3RemoteJob? = null,
         submittedAt: Long? = null,
+        pollTimeoutMs: Long = 5_000,
+        backoffDelaysMs: LongArray = longArrayOf(1, 2, 3, 4),
     ): WhisperException = assertThrows(WhisperException::class.java) {
-        runBlocking { transcribe(audio, report, job, submittedAt) }
+        runBlocking { transcribe(audio, report, job, submittedAt, pollTimeoutMs = pollTimeoutMs, backoffDelaysMs = backoffDelaysMs) }
     }
 
     private data class RecordedRequest(

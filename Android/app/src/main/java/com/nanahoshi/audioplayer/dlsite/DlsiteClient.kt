@@ -121,6 +121,10 @@ data class DlsitePage(
     val works: List<DlsiteHit>,
     val total: Int,
     val fetched: Int = works.size,
+    val firstIndice: Int? = null,
+    val lastIndice: Int? = null,
+    // 保留类型过滤和详情补全前的本站编号，用于识别重复页。
+    internal val sourceIds: Set<String> = works.mapTo(linkedSetOf()) { it.workno },
 )
 
 data class DlsiteLanguageEdition(
@@ -326,11 +330,8 @@ class DlsiteClient internal constructor(
         ) {
             parseJsonObjectOrNull(it) ?: connectionError()
         }
-        val html = root.jsonStringOrEmpty("search_result")
-        val total = root.jsonObject("page_info")?.jsonInt("count") ?: 0
-        val parsed = parseHits(html)
-        val works = fillFromProducts(parsed.works, site)
-        DlsitePage(works, total, parsed.fetched)
+        val shell = parseSearchShell(root)
+        shell.copy(works = fillFromProducts(shell.works, site))
     }
 
     private suspend fun fillFromProducts(hits: List<DlsiteHit>, site: DlsiteSearchSite): List<DlsiteHit> {
@@ -1422,16 +1423,43 @@ class DlsiteClient internal constructor(
                 )
             }
 
-        private data class ParsedSearch(val works: List<DlsiteHit>, val fetched: Int)
+        private data class ParsedSearch(
+            val works: List<DlsiteHit>,
+            val fetched: Int,
+            val sourceIds: Set<String>,
+        )
+
+        internal fun parseSearchShell(root: JsonObject): DlsitePage {
+            val info = root.jsonObject("page_info")
+            val parsed = parseHits(root.jsonStringOrEmpty("search_result"))
+            return DlsitePage(
+                works = parsed.works,
+                total = info?.jsonInt("count") ?: 0,
+                fetched = parsed.fetched,
+                sourceIds = parsed.sourceIds,
+                firstIndice = parsePageIndex(info?.get("first_indice")),
+                lastIndice = parsePageIndex(info?.get("last_indice")),
+            )
+        }
+
+        // 仅接受正的规范十进制整数（JSON 数字或数字字符串）；缺失、格式异常与溢出均返回 null。
+        internal fun parsePageIndex(element: JsonElement?): Int? {
+            val raw = (element as? JsonPrimitive)?.contentOrNull ?: return null
+            if (raw.isEmpty() || raw[0] !in '1'..'9' || raw.any { it !in '0'..'9' }) return null
+            return raw.toIntOrNull()
+        }
 
         private fun parseHits(html: String): ParsedSearch {
             val cards = Jsoup.parse(html).select("[data-list_item_product_id], [data-product_id]")
+            val sourceIds = linkedSetOf<String>()
             val works = cards.mapNotNull { card ->
                 val workno = card.attr("data-list_item_product_id")
                     .ifBlank { card.attr("data-product_id") }
                     .trim()
                     .uppercase()
-                if (workno.isEmpty() || !isVoiceCard(card)) return@mapNotNull null
+                if (workno.isEmpty()) return@mapNotNull null
+                sourceIds += workno
+                if (!isVoiceCard(card)) return@mapNotNull null
                 DlsiteHit(
                     workno = workno,
                     title = cardTitle(card).ifBlank { workno },
@@ -1440,7 +1468,7 @@ class DlsiteClient internal constructor(
                     vas = cardTexts(card, "author"),
                 )
             }
-            return ParsedSearch(works, cards.size)
+            return ParsedSearch(works, cards.size, sourceIds)
         }
 
         private fun isVoiceCard(card: Element): Boolean {

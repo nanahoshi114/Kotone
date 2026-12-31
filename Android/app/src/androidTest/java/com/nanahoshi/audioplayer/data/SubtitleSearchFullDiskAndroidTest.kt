@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.data
 
 import android.database.sqlite.SQLiteFullException
+import android.util.Log
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -52,22 +53,34 @@ class SubtitleSearchFullDiskAndroidTest {
                 )
                 db.trackSubtitles().upsert(input)
                 val binding = requireNotNull(db.trackSubtitles().getForTrack(id))
-                assertEquals(id, repo.search("alpha").single().trackId)
+                val dao = db.subtitleSearch()
+                val initial = SubtitleSearchProfile()
+                assertEquals(id, withContext(initial) { repo.search("alpha") }.single().trackId)
+                assertFalse(initial.fallback)
+                logStorage("quota-setup", app.noBackupFilesDir.usableSpace, initial.fallback, dao.cueCount(id))
 
                 // Atomic replacement with identical path, length and lastModified must invalidate the index.
+                val path = file.canonicalPath
+                val length = file.length()
+                val previous = file.lastModified()
                 val replacement = File(file.parentFile, "replacement.tmp")
                 replacement.writeText("[00:01.00]bravo")
-                val previous = file.lastModified()
+                assertEquals("replacement must keep byte length", length, replacement.length())
                 assertTrue(replacement.setLastModified(previous))
                 assertTrue(replacement.renameTo(file))
+                assertEquals(path, file.canonicalPath)
+                assertEquals(length, file.length())
                 assertEquals(previous, file.lastModified())
                 assertEquals(id, repo.search("bravo").single().trackId)
-                val dao = db.subtitleSearch()
+                assertTrue(repo.search("alpha").isEmpty())
                 val prior = requireNotNull(dao.track(id))
                 // Model an interrupted source read that left a complete but empty projection.
                 dao.deleteCues(id)
                 dao.upsertTrack(prior.copy(cueCount = 0))
                 assertEquals(id, repo.search("bravo").single().trackId)
+                val beforeQuotaTrack = requireNotNull(dao.track(id))
+                val beforeQuotaCues = dao.cuesForTrack(id)
+                assertEquals(1, beforeQuotaTrack.cueCount)
 
                 fun pragma(query: String) = sql.query("PRAGMA $query").use {
                     check(it.moveToFirst())
@@ -92,6 +105,15 @@ class SubtitleSearchFullDiskAndroidTest {
                     assertTrue(repo.search("bravo").isEmpty())
                     assertEquals(content, file.readText())
                     assertEquals(binding, db.trackSubtitles().getForTrack(id))
+                    assertTrue("failed quota rebuild must roll back track row", beforeQuotaTrack == dao.track(id))
+                    assertTrue("failed quota rebuild must roll back cue rows", beforeQuotaCues == dao.cuesForTrack(id))
+                    logStorage(
+                        "quota-fallback",
+                        app.noBackupFilesDir.usableSpace,
+                        fallback = profile.fallback,
+                        cues = dao.cueCount(id),
+                        rollback = true,
+                    )
                 } finally {
                     assertEquals(original, pragma("max_page_count=$original"))
                 }
@@ -100,10 +122,30 @@ class SubtitleSearchFullDiskAndroidTest {
                 assertFalse(restored.fallback)
                 assertEquals(5, hits.size)
                 assertEquals(100, dao.cueCount(id))
+                assertEquals(100, dao.cuesForTrack(id).size)
+                assertTrue(repo.search("bravo").isEmpty())
                 assertEquals(binding, db.trackSubtitles().getForTrack(id))
+                logStorage("quota-recovered", app.noBackupFilesDir.usableSpace, fallback = restored.fallback, cues = dao.cueCount(id))
             } finally {
                 db.close()
             }
         }
     }
 }
+
+private fun logStorage(
+    stage: String,
+    usableBytes: Long,
+    fallback: Boolean,
+    cues: Int,
+    rollback: Boolean? = null,
+) {
+    Log.i(
+        STORAGE_LOG_TAG,
+        "stage=$stage pathType=app-file-bound-lrc dbType=isolated-truncate-quota-db " +
+            "isolation=durable-no-backup-root usableBytes=$usableBytes fallback=$fallback " +
+            "rollback=${rollback ?: "-"} cues=$cues",
+    )
+}
+
+private const val STORAGE_LOG_TAG = "KotoneStorage"

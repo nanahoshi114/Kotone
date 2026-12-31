@@ -56,7 +56,7 @@ Referer: https://www.dlsite.com/{站点}/
 
 ### 商店搜索
 
-自己搜索时支持选择 `maniax`（同人）或 `girls`（女性向）站点，固定 `language=jp`、`work_type=SOU`，每页 20 条。文字放进 `keyword`，声优或社团文字放进 `keyword_creator`；「全年龄」加 `age_category[0]=general`；标签用固定列表里的数字编号；单选语言通过 `options[0]` 传入（`JPN`、`CHI_HANS`、`CHI_HANT`、`ENG`、`KO_KR`、`NM`）；开启「排除 AI」时通过 `options_not` 同时排除 `AIG` 与 `AIP`。排序对应关系：
+自己搜索时支持选择 `maniax`（同人）或 `girls`（女性向）站点，固定 `language=jp`、`work_type=SOU`，请求每页 20 条，实际页长由站点决定。文字放进 `keyword`，声优或社团文字放进 `keyword_creator`；「全年龄」加 `age_category[0]=general`；标签用固定列表里的数字编号；单选语言通过 `options[0]` 传入（`JPN`、`CHI_HANS`、`CHI_HANT`、`ENG`、`KO_KR`、`NM`）；开启「排除 AI」时通过 `options_not` 同时排除 `AIG` 与 `AIP`。排序对应关系：
 
 | App 里的排序 | `order` |
 | --- | --- |
@@ -70,6 +70,10 @@ Referer: https://www.dlsite.com/{站点}/
 | 其它 | `trend` |
 
 搜索只在不是热门模式时发；没填搜索词，也没有标签、声优、社团、全年龄、语言筛选、排除 AI，且站点为 `maniax`、排序为默认时，热门列表只来自 asmr.one。当站点切为 `girls`、开启「排除 AI」或选择仅 DLsite 支持的语言（`KO_KR`、`NM`）时，跳过 asmr.one 搜索与 `lookupCatalog` 补查，仅搜 DLsite 并禁用「有字幕」开关（保留原勾选状态）；此情况下若无普通关键词且仅选了未映射标签，将标签名降级并入 DLsite `keyword`，避免两路同时跳过。其余情况 App 会同时并发查 asmr.one 和 DLsite：如果 DLsite 先返回而 asmr.one 仍在请求中，页面会先基于本页不可变基线展示临时合并结果（不推进任一来源页码）；两路都完成后再从同一基线重算最终结果，按 `canonicalWorkno` 合并（两边都有的仍优先保留 asmr.one 资料）并仅推进成功来源的页码。仅当本页 asmr.one 搜索未跳过且未失败时，才对本页新增且尚未收录的 DLsite 条目补查 `lookupCatalog`。
+
+作品页独立跟踪 DLsite 的分页。优先使用 `page_info.first_indice`、`last_indice`、`count`（从 1 开始、含两端）：范围为正、没有越界、跨度不超过原始节点数、首屏从 1 开始，已知上一页末尾时还要连续。末位等于总数即停止；例如 271–295 / 295 不再请求第 11 页。索引缺失或矛盾时沿用原始节点数与请求页长的兼容判断，不能保证这类响应的末页精度。
+
+没有原始节点即停止。范围可信且在前进时，即使显示结果相同也优先按范围判断；否则相邻两页的非空本站作品编号集合完全相同时停止。比较使用类型过滤和详情补全前的编号，不用与 asmr.one 合并后的新增数。部分重叠仍按页范围继续；请求失败保留旧列表和页码，重试原页，不能将任意 404 当末页。asmr.one 的页长判断不变。
 
 商店返回的 `search_result` 是一段 HTML，App 先从卡片里取 RJ 号、标题、社团和封面，再用 `product.json`（非 `maniax` 站点返回空数组时回退查 `maniax`）补齐声优、标签、发售日和类型。补到的类型不是 `SOU` 的会丢掉。`product.json` 也拿不到时，退回作品网页读标题、社团和封面。
 

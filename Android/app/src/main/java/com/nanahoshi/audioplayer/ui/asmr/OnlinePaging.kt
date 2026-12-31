@@ -136,6 +136,7 @@ import com.nanahoshi.audioplayer.bilibili.QrPoll
 import com.nanahoshi.audioplayer.bilibili.qrBitmap
 import com.nanahoshi.audioplayer.data.toHttps
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.DlsitePage
 import com.nanahoshi.audioplayer.asmr.AsmrCatalogItem
 import com.nanahoshi.audioplayer.asmr.AsmrNode
 import com.nanahoshi.audioplayer.asmr.AsmrWork
@@ -300,6 +301,9 @@ internal class SourcePaging {
     var hasMore = true
         private set
 
+    private var dlsiteEnd: Int? = null
+    private var dlsiteIds: Set<String> = emptySet()
+
     fun next(): Int = lastPage + 1
 
     fun succeed(page: Int, hasMore: Boolean) {
@@ -307,13 +311,40 @@ internal class SourcePaging {
         this.hasMore = hasMore
     }
 
+    // DLsite 的实际页长可能与请求值不同。只在整页合并成功后记录本站进度。
+    fun succeedDlsite(page: Int, result: DlsitePage) {
+        val first = result.firstIndice
+        val last = result.lastIndice
+        val previous = dlsiteEnd
+        val valid = first != null && last != null && first in 1..last && last <= result.total &&
+            last - first + 1 <= result.fetched && when {
+                page == 1 -> first == 1
+                previous != null -> first == previous + 1
+                else -> first >= page
+            }
+        // 比较本站相邻页的原始编号，不能用已与 asmr.one 合并的列表新增数判停。
+        val ids = result.sourceIds
+        val repeated = page > 1 && ids.isNotEmpty() && ids == dlsiteIds
+        val more = when {
+            result.fetched == 0 -> false
+            valid && last != null -> last < result.total
+            repeated -> false
+            else -> pageHasMore(result.fetched, page, result.total)
+        }
+        dlsiteEnd = last.takeIf { valid }
+        dlsiteIds = ids
+        succeed(page, more)
+    }
+
     fun reset() {
+        dlsiteEnd = null
+        dlsiteIds = emptySet()
         lastPage = 0
         hasMore = true
     }
 }
 
-/** 每页 20 条；读满一页且后面还有内容才继续。 */
+/** asmr.one 的页长规则；DLsite 缺少可信范围时沿用此回退。 */
 internal fun pageHasMore(fetched: Int, page: Int, total: Int): Boolean =
     fetched >= 20 && page * 20 < total
 

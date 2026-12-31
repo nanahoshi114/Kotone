@@ -162,6 +162,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     }
 
     internal suspend fun needsDlsiteDownloadChoice(job: WhisperJobEntity): Boolean = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (isResumableQwen3Remote(job)) return@withContext false
         if (!job.localPath.isNullOrBlank() && File(job.localPath).isFile) return@withContext false
         val track = job.trackId?.let { db.tracks().getById(it) }
         if (track != null && LocalAudio.hasStoredCopy(center.appContext, track.localUri)) return@withContext false
@@ -174,11 +175,17 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     }
 
     internal suspend fun retry(id: Long, dlsiteMode: DlsiteDownloadMode): TextRef? = try {
+        // Snapshot before service handoff: a second tap must not retry a different attempt.
+        val requested = db.whisper().get(id)
         center.submit(
             audio = true,
             prepare = { submission ->
                 center.taskLock.withLock {
-                    val job = db.whisper().get(id)?.takeIf { it.status == DownloadStatus.FAILED }
+                    val job = db.whisper().get(id)?.takeIf {
+                        it.status == DownloadStatus.FAILED &&
+                            (it.model != WHISPER_MODEL_QWEN3 || (requested?.status == DownloadStatus.FAILED &&
+                                requested.remoteJobId == it.remoteJobId && requested.createdAt == it.createdAt))
+                    }
                         ?: return@withLock TextRef.Res(R.string.whisper_prepare_failed)
                     if (center.runners.containsKey(id) || center.translationRunners.containsKey(id)) return@withLock stoppingRetry()
                     center.missingOfflineModel(job.model)?.let { return@withLock missingOfflineWhisperModelMessage(it) }
@@ -240,6 +247,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
 
     private suspend fun retryLocked(job: WhisperJobEntity, dlsiteMode: DlsiteDownloadMode, submission: WhisperCenter.Submission): Boolean {
         requireRetryAvailable(job)
+        if (isResumableQwen3Remote(job)) return retryQwen3RemoteLocked(job, submission)
         val path = job.localPath
         val store = center.tempMedia
         if (store != null && path != null && store.isTempMediaPath(path)) {
@@ -330,6 +338,53 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 }
             }
             if (!queued) return@enqueueTranscription null
+            center.progress.reset(TaskKey(TaskKind.WHISPER, job.id))
+            job.id
+        }
+    }
+
+    private suspend fun retryQwen3RemoteLocked(
+        job: WhisperJobEntity,
+        submission: WhisperCenter.Submission,
+    ): Boolean {
+        val remoteId = job.remoteJobId?.takeIf { it.isNotBlank() } ?: return false
+        if (decodeQwen3RemoteJob(remoteId) == null) return false
+        val fingerprint = job.fingerprint.takeIf { it.isNotBlank() } ?: return false
+        val now = System.currentTimeMillis()
+        val submittedAt = job.remoteSubmittedAt?.takeIf { it in 1L..now } ?: return false
+        val endpoint = job.endpoint?.takeIf { it.isNotBlank() } ?: return false
+        val (configuredEndpoint, token) = center.credentials.whisperCredentials(WHISPER_MODEL_QWEN3)
+        if (configuredEndpoint.isNullOrBlank() ||
+            configuredEndpoint != canonicalWhisperEndpoint(endpoint, WHISPER_MODEL_QWEN3)
+        ) throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
+        if (token.isNullOrBlank()) throw UserFacingException(TextRef.Res(R.string.whisper_error_missing_key))
+        val local = job.localPath?.takeIf { it.isNotBlank() }?.let(::File)
+        if (local != null && local.isFile && sha256(local) != fingerprint) return false
+
+        // 缺少本地副本不妨碍查询。保留原提交时间，由轮询端计算剩余预算。
+        return submission.enqueueTranscription {
+            requireRetryAvailable(job, fingerprint)
+            val changed = db.withTransaction {
+                val current = db.whisper().get(job.id) ?: return@withTransaction 0
+                if (current.trackId != job.trackId || current.awaitRemoteUrl != job.awaitRemoteUrl ||
+                    current.localPath != job.localPath || current.createdAt != job.createdAt
+                ) return@withTransaction 0
+                val key = job.awaitRemoteUrl
+                if (job.trackId != null && key?.isQualifiedAudioKey() == true) {
+                    val track = db.tracks().getById(job.trackId) ?: return@withTransaction 0
+                    val identity = ContentIdentityResolver(center.appContext, db).resolveTracks(listOf(track))[track.id]
+                    if (identity?.contentKey != key) return@withTransaction 0
+                }
+                db.whisper().requeueRemote(
+                    id = job.id,
+                    fingerprint = fingerprint,
+                    remoteJobId = remoteId,
+                    remoteSubmittedAt = submittedAt,
+                    model = WHISPER_MODEL_QWEN3,
+                    endpoint = endpoint,
+                )
+            }
+            if (changed == 0) return@enqueueTranscription null
             center.progress.reset(TaskKey(TaskKind.WHISPER, job.id))
             job.id
         }

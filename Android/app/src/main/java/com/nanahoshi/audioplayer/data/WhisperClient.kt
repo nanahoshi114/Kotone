@@ -32,6 +32,7 @@ import kotlin.math.roundToLong
 class WhisperException(
     override val userText: TextRef,
     cause: Throwable? = null,
+    internal val remoteJobEnded: Boolean = false,
 ) : Exception(userText.debugString(), cause), UserFacingError {
     constructor(message: String) : this(TextRef.Raw(message))
 }
@@ -282,7 +283,7 @@ class WhisperClient internal constructor(
                 delay(backoffDelay(retries++))
                 continue
             }
-            if (reply.code != 200) throw WhisperException(readError(reply.text, reply.code, token, remoteJobQuery = true))
+            if (reply.code != 200) throw remoteQueryFailure(reply, token)
 
             retries = 0
             val payload = parseObject(reply.text)
@@ -298,7 +299,7 @@ class WhisperClient internal constructor(
                 "failed" -> {
                     reporter?.phase(ProgressPhase.REMOTE_FAILED)
                     val code = payload.jsonObject("error")?.jsonInt("status_code") ?: reply.code
-                    throw WhisperException(readError(reply.text, code, token))
+                    throw WhisperException(readError(reply.text, code, token), remoteJobEnded = true)
                 }
                 else -> reporter?.phase(ProgressPhase.REMOTE_UNKNOWN)
             }
@@ -342,14 +343,15 @@ class WhisperClient internal constructor(
         var retries = 0
         while (true) {
             val reply = executePollGet(url, ticket, token)
-            if (reply != null) {
+            // 503/504 share the network-error backoff so a transient gateway failure does not fail the job.
+            if (reply != null && reply.code !in QWEN3_RESULT_RETRY_STATUS_CODES) {
                 return when (reply.code) {
                     200 -> cuesFromQwen3(parseObject(reply.text), durationMs)
                     202 -> {
                         reportRemoteRunning(ticket.progress, null)
                         null
                     }
-                    else -> throw WhisperException(readError(reply.text, reply.code, token, remoteJobQuery = true))
+                    else -> throw remoteQueryFailure(reply, token)
                 }
             }
             if (singleQuery) return null
@@ -359,6 +361,12 @@ class WhisperClient internal constructor(
     }
 
     private data class PollReply(val code: Int, val text: String)
+
+    // Only a definitive remote failure should allow a subsequent explicit retry to upload again.
+    private fun remoteQueryFailure(reply: PollReply, token: String) = WhisperException(
+        readError(reply.text, reply.code, token, remoteJobQuery = true),
+        remoteJobEnded = reply.code == 404 || reply.code == 410,
+    )
 
     private suspend fun executePollGet(url: HttpUrl, ticket: InflightCalls.Ticket, token: String): PollReply? = try {
         execute(qwen3PollHttp, Request.Builder().url(url).get(), ticket, token) { response ->
@@ -427,6 +435,7 @@ class WhisperClient internal constructor(
     private companion object {
         const val AUDIO = "application/octet-stream"
         val QWEN3_TRANSIENT_STATUS_CODES = setOf(429, 502, 503, 504)
+        val QWEN3_RESULT_RETRY_STATUS_CODES = setOf(503, 504)
         val BEARER_VALUE = Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE)
         val HTTP_URL = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
     }

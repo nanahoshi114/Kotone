@@ -2,6 +2,7 @@ package com.nanahoshi.audioplayer.data
 
 import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.db.FolderEntity
+import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.playback.PlayerClient
 import com.nanahoshi.audioplayer.playback.SeekOrPlayResult
 import com.nanahoshi.audioplayer.playback.SubtitleSource
@@ -21,11 +22,17 @@ internal class SubtitleSearchProfile : AbstractCoroutineContextElement(Key) {
 
     private var start = System.nanoTime()
     var catalogNs = 0L
+    var scheduleNs = 0L
+    var foldersNs = 0L
+    var tracksNs = 0L
+    var identityNs = 0L
+    var visibilityNs = 0L
     var metadataNs = 0L
     var validationNs = 0L
     var candidatesNs = 0L
     var assemblyNs = 0L
     var checkedTracks = 0
+    var resolvedTracks = 0
     var fallback = false
 
     fun lap(): Long {
@@ -97,17 +104,44 @@ class SubtitleSearchRepository(
         query: String, workFolderId: Long? = null, maxPerTrack: Int = 5, maxTotal: Int = 80,
     ): List<SubtitleLibraryHit> = withContext(Dispatchers.IO) {
         if (query.isBlank() || maxPerTrack <= 0 || maxTotal <= 0) return@withContext emptyList()
+        val profile = currentCoroutineContext()[SubtitleSearchProfile]
+        profile?.let { it.scheduleNs = it.lap() }
         val folders = db.folders().all().associateBy { it.id }
+        profile?.let { it.foldersNs = it.lap() }
         val tracks = if (workFolderId == null) db.tracks().observeAll().first() else {
             folders.keys.filter { id -> folders.lineage(id).any { it.id == workFolderId } }
                 .chunked(500).flatMap { db.tracks().inFolders(it) }
         }
-        val identities = contentResolver.resolveTracks(tracks)
+        profile?.let { it.tracksNs = it.lap() }
+        // Queue hints must be read once. LOCAL depends only on the captured TrackEntity;
+        // defer that pure computation for full-library queries, not the visibility snapshot.
+        val eager = if (workFolderId == null) tracks.filterNot { it.source == TrackSource.LOCAL } else tracks
+        val resolved = contentResolver.resolveTracks(eager)
+        profile?.resolvedTracks = resolved.size
+        val deferred = eager.size != tracks.size
+        val local = if (deferred) resolved.toMutableMap() else null
+        val identities = local ?: resolved
+        val resolve: ((TrackEntity) -> Boolean)? = if (local != null) {
+            { track ->
+                if (track.id in identities) true
+                else {
+                    val identity = ContentIdentity.resolve(track)
+                    if (identity != null) {
+                        local[track.id] = identity
+                        profile?.let { it.resolvedTracks++ }
+                    }
+                    identity != null
+                }
+            }
+        } else null
+        profile?.let { it.identityNs = it.lap() }
         val visibility = visibility()
-        val visible = tracks.filter { it.id in identities && visibility.allows(it.id, folders.lineage(it.folderId)) }
-        val profile = currentCoroutineContext()[SubtitleSearchProfile]
-        profile?.let { it.catalogNs = it.lap() }
-        val matches = cache.matches(visible, folders, identities, query, maxPerTrack, maxTotal)
+        val visible = tracks.filter { track ->
+            ((deferred && track.source == TrackSource.LOCAL) || track.id in identities) &&
+                visibility.allows(track.id, folders.lineage(track.folderId))
+        }
+        profile?.let { it.visibilityNs = it.lap() }
+        val matches = cache.matches(visible, folders, identities, query, maxPerTrack, maxTotal, resolve)
         profile?.lap()
         val hits = mutableListOf<SubtitleLibraryHit>()
         assemble@ for (track in visible) {
@@ -126,7 +160,11 @@ class SubtitleSearchRepository(
                 if (hits.size >= maxTotal) break@assemble
             }
         }
-        profile?.let { it.assemblyNs = it.lap() }
+        profile?.let {
+            it.assemblyNs = it.lap()
+            // Lazy identity work happens while reading cache batches; include it in the catalog total.
+            it.catalogNs = it.scheduleNs + it.foldersNs + it.tracksNs + it.identityNs + it.visibilityNs
+        }
         hits
     }
 

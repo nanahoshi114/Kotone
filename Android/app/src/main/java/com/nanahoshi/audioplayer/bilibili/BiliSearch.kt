@@ -149,10 +149,26 @@ class BiliSearchApi(
         if (type == "video") params["duration"] = duration.value
         return data("/x/web-interface/wbi/search/type", params, "https://search.bilibili.com/")
     }
-    private fun results(data: JsonElement): List<JsonElement> = when (val result = data.field("result")) {
-        is JsonArray -> result
-        else -> if (data.number("numResults") == 0L) emptyList() else throw BilibiliException(0, TextRef.Res(R.string.bilibili_error_no_search_list))
+    private fun results(data: JsonElement): List<JsonElement> {
+        val result = data.field("result")
+        if (result is JsonArray) return result
+        if (data.number("numResults") == 0L) return emptyList()
+
+        // 匿名搜索可能返回成功码和验证标志，却不含列表。只选择本地提示，不触发签名重试。
+        fun hasMarker(key: String): Boolean {
+            val value = data.field(key) as? JsonPrimitive ?: return false
+            return value.isString && value.content.isNotBlank() && !value.content.trim().equals("null", ignoreCase = true)
+        }
+        val message = when {
+            result != JsonNull -> R.string.bilibili_error_no_search_list
+            hasMarker("v_voucher") || hasMarker("voucher") || hasMarker("captcha") || hasMarker("verify_url") ->
+                R.string.bilibili_error_verify
+            hasMarker("risk_uuid") -> R.string.bilibili_error_rate_limited
+            else -> R.string.bilibili_error_no_search_list
+        }
+        throw BilibiliException(0, TextRef.Res(message))
     }
+
     private fun video(item: JsonElement, owner: Long = 0): BiliVideoHit? {
         val bvid = item.text("bvid").takeIf { BV_PATTERN.matches(it) } ?: return null
         return BiliVideoHit(bvid, biliPlainText(item.text("title")), biliPlainText(item.text("author")),

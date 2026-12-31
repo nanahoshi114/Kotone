@@ -558,7 +558,7 @@ class SubtitleBindingAndroidTest {
 
     @Test
     fun forceRegenerateKeepsReadableWhisperFileUntilNewResultIsPublished() = runBlocking {
-        withFixture {
+        withLanFixture {
             withTimeout(20_000) {
                 val transcriptionRequested = CompletableDeferred<Unit>()
                 val releaseResponse = CompletableDeferred<Unit>()
@@ -929,7 +929,7 @@ class SubtitleBindingAndroidTest {
 
     @Test
     fun publishingNewCuesReopensAnExplicitlyDisabledTrack() = runBlocking {
-        withFixture {
+        withLanFixture {
             withTimeout(20_000) {
                 val transcriptionRequested = CompletableDeferred<Unit>()
                 val releaseResponse = CompletableDeferred<Unit>()
@@ -1147,6 +1147,9 @@ class SubtitleBindingAndroidTest {
             }
         }
     }
+
+    private suspend fun withLanFixture(block: suspend Fixture.() -> Unit) =
+        withLanPermission { withFixture(block) }
 
     private suspend fun withFixture(block: suspend Fixture.() -> Unit) {
         val fixture = Fixture()

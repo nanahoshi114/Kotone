@@ -60,18 +60,31 @@ internal class SubtitleSearchCache(
         query: String,
         limit: Int,
         total: Int,
+    ): Map<Long, List<LocalMatch>> = matches(tracks, folders, identities, query, limit, total, resolve = null)
+
+    internal suspend fun matches(
+        tracks: List<TrackEntity>,
+        folders: Map<Long, FolderEntity>,
+        identities: Map<Long, ContentIdentity>,
+        query: String,
+        limit: Int,
+        total: Int,
+        resolve: ((TrackEntity) -> Boolean)?,
     ): Map<Long, List<LocalMatch>> = mutex.withLock {
         if (tracks.isEmpty()) return@withLock emptyMap()
+        val profile = currentCoroutineContext()[SubtitleSearchProfile]
         try {
-            indexed(tracks, folders, identities, query, limit, total)
+            indexed(tracks, folders, identities, query, limit, total, resolve)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            currentCoroutineContext()[SubtitleSearchProfile]?.fallback = true
+            profile?.fallback = true
             // E.g. no space to publish derived rows. Keep search usable without the cache.
             val result = mutableMapOf<Long, List<LocalMatch>>()
             var remaining = total
             for (track in tracks) {
+                currentCoroutineContext().ensureActive()
+                if (resolve != null && !resolve(track)) continue
                 val loaded = current(track) ?: continue
                 val hits = searchSubtitleCues(loaded.cues, query).take(minOf(limit, remaining)).map {
                     LocalMatch(loaded.displayOrdinals[it.cueIndex], it.cue, loaded.baseDisplayRevision, loaded.editScopeKey)
@@ -91,6 +104,7 @@ internal class SubtitleSearchCache(
         query: String,
         limit: Int,
         total: Int,
+        resolve: ((TrackEntity) -> Boolean)?,
     ): Map<Long, List<LocalMatch>> {
         val profile = currentCoroutineContext()[SubtitleSearchProfile]
         val files = db.files().observeAll().first().associateBy { it.id }
@@ -116,9 +130,23 @@ internal class SubtitleSearchCache(
         var start = 0
         while (start < tracks.size && count < total) {
             currentCoroutineContext().ensureActive()
-            val end = minOf(tracks.size, start + if (start == 0) prefix else 384)
-            val batch = tracks.subList(start, end)
-            start = end
+            val capacity = if (start == 0) prefix else 384
+            val batch = if (resolve == null) {
+                val end = minOf(tracks.size, start + capacity)
+                tracks.subList(start, end).also { start = end }
+            } else {
+                // Backfill missing identities so the original visible batch boundaries are preserved.
+                profile?.let { it.metadataNs += it.lap() }
+                val valid = ArrayList<TrackEntity>(minOf(capacity, tracks.size - start))
+                while (start < tracks.size && valid.size < capacity) {
+                    currentCoroutineContext().ensureActive()
+                    val track = tracks[start++]
+                    if (resolve(track)) valid.add(track)
+                }
+                profile?.let { it.identityNs += it.lap() }
+                if (valid.isEmpty()) break
+                valid
+            }
             val batchIds = batch.map { it.id }
             val old = dao.completeTracks(batchIds).associateBy { it.trackId }
             val bindings = db.trackSubtitles().getForTracks(batchIds).associateBy { it.trackId }

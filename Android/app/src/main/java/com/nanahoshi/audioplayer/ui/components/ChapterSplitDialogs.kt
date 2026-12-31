@@ -20,7 +20,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import com.nanahoshi.audioplayer.AppGraph
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.ByteSizeFormatter
@@ -306,11 +305,18 @@ internal fun ChapterSplitProgressDialog(
         )
         SplitTaskPhase.COMMITTING -> stringResource(R.string.ja_split_progress_committing)
     }
-    AlertDialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-        title = { Text(stringResource(R.string.ja_split_progress_title)) },
-        text = {
+    AdaptiveActionDialog(
+        title = stringResource(R.string.ja_split_progress_title),
+        onDismiss = null,
+        actions = {
+            AppTextButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = { onCancel(state.taskId) },
+                enabled = state.phase != SplitTaskPhase.COMMITTING,
+            )
+        },
+    ) {
+        item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -342,14 +348,6 @@ internal fun ChapterSplitProgressDialog(
                     )
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            AppTextButton(
-                text = stringResource(R.string.common_cancel),
-                onClick = { onCancel(state.taskId) },
-                enabled = state.phase != SplitTaskPhase.COMMITTING,
-            )
-        },
-    )
+        }
+    }
 }

@@ -1,21 +1,16 @@
 package com.nanahoshi.audioplayer.ui.components
 
-import com.nanahoshi.audioplayer.R
-import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.key
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.DlsiteDownloadMode
 import com.nanahoshi.audioplayer.data.DlsiteDownloadRequests
 
@@ -23,50 +18,43 @@ import com.nanahoshi.audioplayer.data.DlsiteDownloadRequests
 fun DlsiteDownloadDialog(requests: DlsiteDownloadRequests) {
     val pending by requests.pending.collectAsStateWithLifecycle()
     val prompt = pending ?: return
-    AlertDialog(
-        onDismissRequest = { requests.answer(prompt.id, null) },
-        title = { Text(stringResource(R.string.dlsite_download_pick_title)) },
-        text = {
-            Column(
-                Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (prompt.allowPartial) R.string.dlsite_download_partial_warning
-                        else R.string.dlsite_download_archive_required,
-                    ),
-                )
-                Text(stringResource(R.string.dlsite_download_archive_note), style = MaterialTheme.typography.bodySmall)
-                if (prompt.workNames.isNotEmpty()) {
-                    Text(prompt.workNames.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        },
-        confirmButton = {
-            Column(
-                Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    key(prompt.id) {
+        AdaptiveActionDialog(
+            title = stringResource(R.string.dlsite_download_pick_title),
+            onDismiss = { requests.answer(prompt.id, null) },
+            actions = {
                 AppTonalButton(
                     text = stringResource(R.string.dlsite_download_archive),
                     onClick = { requests.answer(prompt.id, DlsiteDownloadMode.ARCHIVE) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 if (prompt.allowPartial) {
                     AppOutlinedButton(
                         text = stringResource(R.string.dlsite_download_selected),
                         onClick = { requests.answer(prompt.id, DlsiteDownloadMode.PARTIAL) },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            },
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(
+                            if (prompt.allowPartial) R.string.dlsite_download_partial_warning
+                            else R.string.dlsite_download_archive_required,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.dlsite_download_archive_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (prompt.workNames.isNotEmpty()) {
+                        Text(prompt.workNames.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
-        },
-        dismissButton = {
-            AppTextButton(
-                text = stringResource(R.string.common_cancel),
-                onClick = { requests.answer(prompt.id, null) },
-            )
-        },
-    )
+        }
+    }
 }

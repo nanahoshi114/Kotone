@@ -27,6 +27,12 @@ import org.junit.runner.RunWith
 import java.io.File
 import kotlin.system.measureNanoTime
 
+private data class ScaleSample(
+    val totalNs: Long,
+    val hits: Int,
+    val profile: SubtitleSearchProfile,
+)
+
 @RunWith(AndroidJUnit4::class)
 class SubtitleSearchScaleAndroidTest {
     // Default CI is a small correctness test. Large runs are strictly opt-in.
@@ -34,6 +40,8 @@ class SubtitleSearchScaleAndroidTest {
         val args = InstrumentationRegistry.getArguments()
         val large = args.getString("kotoneScale") == "true"
         val eviction = args.getString("kotoneEviction") == "true"
+        val study = args.getString("kotoneStudy") == "true"
+        require(!study || large) { "kotoneStudy requires kotoneScale=true" }
         require(!large || !eviction)
         val sizes = when {
             eviction -> listOf(500)
@@ -81,22 +89,43 @@ class SubtitleSearchScaleAndroidTest {
                         }
                     }
                     val queries = listOf("ガ", "kotone", "中文", "%_", "missing", "１-３９", "音声", "テスト", "100%", "第1 ")
+                    val denseQuery = "ガ"
+                    val tailQuery = "第1 轨"
+                    val missQuery = "missing"
                     fun bytes(): Long {
-                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use {
+                            check(it.moveToFirst() && it.getInt(0) == 0) { "Checkpoint busy" }
+                        }
                         return app.getDatabasePath(name).length()
                     }
+                    fun walBytes(): Long = File(app.getDatabasePath(name).path + "-wal").length()
                     val before = bytes()
-                    val buildNs = measureNanoTime { assertTrue(repo.search("missing").isEmpty()) }
+                    val walBefore = walBytes()
+                    val buildProfile = SubtitleSearchProfile()
+                    val buildNs = measureNanoTime {
+                        assertTrue(withContext(buildProfile) { repo.search(missQuery) }.isEmpty())
+                    }
+                    assertTrue(!buildProfile.fallback)
+                    val walDelta = walBytes() - walBefore
                     val delta = bytes() - before
+                    val buildCues = db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM subtitle_search_cues").use {
+                        it.moveToFirst()
+                        it.getInt(0)
+                    }
                     val tracks = db.tracks().observeAll().first()
-                    val expected = queries.associateWith { mutableListOf<Pair<Long, Long>>() }
+                    val referenceQueries = if (study) queries + tailQuery else queries
+                    val expected = referenceQueries.associateWith { mutableListOf<Pair<Long, Long>>() }
+                    var corpusCues = 0
                     for (track in tracks) {
                         val cues = source.loadLocalCuesForSearch(track)
+                        corpusCues += cues.size
                         for ((query, rows) in expected) {
                             rows += searchSubtitleCues(cues, query).take(minOf(5, 80 - rows.size))
                                 .map { track.id to it.cue.startMs }
                         }
                     }
+                    assertEquals(size * 40, corpusCues)
+                    assertEquals(corpusCues, buildCues)
                     assertTrue(expected.getValue("ガ").isNotEmpty())
                     if (eviction) {
                         // Recreate the old cache-backed fixture layout. Only withdraw these synthetic
@@ -123,28 +152,83 @@ class SubtitleSearchScaleAndroidTest {
                         Log.i("KotoneScale", "eviction tracks=$size hits=80/0/80 fallback=false")
                         return@withIsolatedApp
                     }
+                    val lastTrack = tracks.last()
+                    if (study) {
+                        assertEquals("track1", lastTrack.title)
+                        val tailExpected = expected.getValue(tailQuery)
+                        assertEquals(5, tailExpected.size)
+                        assertTrue(tailExpected.all { it.first == lastTrack.id })
+                        assertEquals(80, expected.getValue(denseQuery).size)
+                        assertTrue(expected.getValue(missQuery).isEmpty())
+                    }
                     fun peakKb() = File("/proc/self/status").useLines { lines ->
                         lines.firstOrNull { it.startsWith("VmHWM:") }?.filter(Char::isDigit)?.toLongOrNull()
                     }
                     val timings = mutableListOf<Long>()
                     val profiles = mutableListOf<SubtitleSearchProfile>()
-                    repeat(if (large) 110 else 10) { n ->
-                        val q = queries[n % queries.size]
-                        val profile = SubtitleSearchProfile()
-                        val start = System.nanoTime()
-                        val hits = withContext(profile) { repo.search(q) }
-                        val elapsed = System.nanoTime() - start
-                        check(!profile.fallback) { "Unexpected linear fallback: tracks=$size iteration=$n" }
-                        val actual = hits.map { it.trackId to it.startMs }
-                        val reference = expected.getValue(q)
-                        if (actual != reference) {
-                            check(dir.listFiles()?.size == size) { "Scale fixtures were removed during search" }
+                    suspend fun runGroup(group: String, rotation: List<String>) {
+                        val samples = mutableListOf<ScaleSample>()
+                        repeat(if (large) 110 else 10) { n ->
+                            val q = rotation[n % rotation.size]
+                            val profile = SubtitleSearchProfile()
+                            val start = System.nanoTime()
+                            profile.lap() // Exclude profile allocation from dispatch and catalog.
+                            val hits = withContext(profile) { repo.search(q) }
+                            val elapsed = System.nanoTime() - start
+                            check(!profile.fallback) {
+                                "Unexpected linear fallback: tracks=$size group=$group iteration=$n"
+                            }
+                            val actual = hits.map { it.trackId to it.startMs }
+                            val reference = expected.getValue(q)
+                            if (actual != reference) {
+                                check(dir.listFiles()?.size == size) { "Scale fixtures were removed during search" }
+                            }
+                            assertEquals("tracks=$size group=$group iteration=$n", reference, actual)
+                            // All rows in this fixture are visible LOCAL tracks with valid identities.
+                            assertEquals(profile.checkedTracks, profile.resolvedTracks)
+                            if (study) {
+                                when (group) {
+                                    "dense" -> {
+                                        assertEquals("tracks=$size group=dense iteration=$n", 80, hits.size)
+                                        assertEquals("tracks=$size group=dense iteration=$n", 16, profile.checkedTracks)
+                                    }
+                                    "tail" -> {
+                                        assertEquals("tracks=$size group=tail iteration=$n", 5, hits.size)
+                                        assertEquals("tracks=$size group=tail iteration=$n", size, profile.checkedTracks)
+                                        assertTrue(hits.all { it.trackId == lastTrack.id })
+                                    }
+                                    "miss" -> {
+                                        assertEquals("tracks=$size group=miss iteration=$n", 0, hits.size)
+                                        assertEquals("tracks=$size group=miss iteration=$n", size, profile.checkedTracks)
+                                    }
+                                    "mixed" -> assertTrue(profile.checkedTracks in 1..size)
+                                }
+                            }
+                            if (large && n >= 10) {
+                                if (group == "mixed") {
+                                    timings += elapsed
+                                    profiles += profile
+                                }
+                                if (study) samples += ScaleSample(elapsed, hits.size, profile)
+                            }
                         }
-                        assertEquals("tracks=$size iteration=$n query=$q", reference, actual)
-                        if (n >= 10) {
-                            timings += elapsed
-                            profiles += profile
+                        // Emit only after timing the entire group; never log the search text.
+                        samples.forEachIndexed { i, sample ->
+                            val s = sample.profile
+                            Log.i("KotoneScale", "kind=sample size=$size group=$group i=$i " +
+                                "totalNs=${sample.totalNs} catalogNs=${s.catalogNs} " +
+                                "scheduleNs=${s.scheduleNs} foldersNs=${s.foldersNs} tracksNs=${s.tracksNs} " +
+                                "identityNs=${s.identityNs} visibilityNs=${s.visibilityNs} " +
+                                "metadataNs=${s.metadataNs} validationNs=${s.validationNs} " +
+                                "candidatesNs=${s.candidatesNs} assemblyNs=${s.assemblyNs} " +
+                                "checkedTracks=${s.checkedTracks} resolvedTracks=${s.resolvedTracks} hits=${sample.hits}")
                         }
+                    }
+                    runGroup("mixed", queries)
+                    if (study) {
+                        runGroup("dense", listOf(denseQuery))
+                        runGroup("tail", listOf(tailQuery))
+                        runGroup("miss", listOf(missQuery))
                     }
                     val first = tracks.first()
                     val indexed = requireNotNull(db.subtitleSearch().track(first.id))
@@ -154,6 +238,7 @@ class SubtitleSearchScaleAndroidTest {
                     val prefix = SubtitleSearchProfile()
                     val shifted = withContext(prefix) { repo.search("kotone", maxTotal = 5) }
                     assertEquals(1, prefix.checkedTracks)
+                    assertEquals(1, prefix.resolvedTracks)
                     assertTrue(!prefix.fallback)
                     assertEquals(listOf(1, 2, 3, 4, 5), shifted.map { it.ordinal })
                     assertEquals(listOf(0L, 500L, 1500L, 2500L, 3500L), shifted.map { it.startMs })
@@ -168,6 +253,7 @@ class SubtitleSearchScaleAndroidTest {
                         assertEquals(1, withContext(sparse) { repo.search("updated-only") }.size)
                     }
                     assertEquals(size, sparse.checkedTracks)
+                    assertEquals(size, sparse.resolvedTracks)
                     assertTrue(!sparse.fallback)
                     assertTrue(file(1).delete())
                     assertTrue(repo.search("updated-only").isEmpty())
@@ -176,17 +262,27 @@ class SubtitleSearchScaleAndroidTest {
                             db.openHelper.writableDatabase.execSQL("DELETE FROM subtitle_search_cues")
                             db.openHelper.writableDatabase.execSQL("DELETE FROM subtitle_search_tracks")
                         }
-                        val rebuildNs = measureNanoTime { assertTrue(repo.search("missing").isEmpty()) }
+                        val rebuildProfile = SubtitleSearchProfile()
+                        val rebuildNs = measureNanoTime {
+                            assertTrue(withContext(rebuildProfile) { repo.search(missQuery) }.isEmpty())
+                        }
+                        assertTrue(!rebuildProfile.fallback)
                         assertTrue(db.subtitleSearch().indexedTrackIds().size >= size - 1)
                         fun avg(value: (SubtitleSearchProfile) -> Long) = profiles.sumOf(value) / profiles.size
                         Log.i("KotoneScale", "phases tracks=$size samples=${profiles.size} " +
-                            "catalogNs=${avg { it.catalogNs }} metadataNs=${avg { it.metadataNs }} " +
-                            "validationNs=${avg { it.validationNs }} candidatesNs=${avg { it.candidatesNs }} " +
-                            "assemblyNs=${avg { it.assemblyNs }} checked=${avg { it.checkedTracks.toLong() }}")
+                            "catalogNs=${avg { it.catalogNs }} scheduleNs=${avg { it.scheduleNs }} " +
+                            "foldersNs=${avg { it.foldersNs }} tracksNs=${avg { it.tracksNs }} " +
+                            "identityNs=${avg { it.identityNs }} visibilityNs=${avg { it.visibilityNs }} " +
+                            "metadataNs=${avg { it.metadataNs }} validationNs=${avg { it.validationNs }} " +
+                            "candidatesNs=${avg { it.candidatesNs }} assemblyNs=${avg { it.assemblyNs }} " +
+                            "checked=${avg { it.checkedTracks.toLong() }}")
                         timings.sort()
-                        Log.i("KotoneScale", "tracks=$size dbDelta=$delta peakRssKb=${peakKb()} pssKb=${Debug.getPss()} " +
+                        Log.i("KotoneScale", "tracks=$size dbDelta=$delta walDelta=$walDelta " +
+                            "peakRssKb=${peakKb()} pssKb=${Debug.getPss()} " +
                             "buildNs=$buildNs updateNs=$updateNs rebuildNs=$rebuildNs " +
-                            "p50Ns=${timings[49]} p95Ns=${timings[94]}")
+                            "p50Ns=${timings[49]} p95Ns=${timings[94]} " +
+                            "cues=$corpusCues buildCues=$buildCues " +
+                            "freeCacheBytes=${app.cacheDir.usableSpace} freeFilesBytes=${app.filesDir.usableSpace}")
                     }
                 } finally {
                     db.close()

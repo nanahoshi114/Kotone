@@ -40,7 +40,12 @@ data class FolderIdentity(val namespace: String, val segments: List<String>) {
 }
 
 internal fun localLocator(raw: String): String? {
-    if (raw.startsWith('/')) return File(raw).normalize().path
+    if (raw.startsWith('/')) {
+        // File.normalize() treats a first segment ending in ':' as a root even on Unix.
+        // Keep those paths on the same legacy path as file: URIs.
+        if (File.separatorChar == '/' && !raw.endsWith('/') && "//" !in raw && "/." !in raw && ':' !in raw) return raw
+        return File(raw).normalize().path
+    }
     val uri = runCatching { URI(raw).normalize() }.getOrNull() ?: return null
     if (uri.scheme.equals("file", true)) return uri.path?.takeIf { it.startsWith('/') }?.let { File(it).normalize().path }
     if (!uri.scheme.equals("content", true)) return null

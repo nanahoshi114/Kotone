@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeightIn
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -25,8 +26,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -62,12 +67,17 @@ internal fun CueEditDialog(
     onDismiss: () -> Unit,
 ) {
     val hostView = LocalView.current
+    val allowBackdropTap = remember { mutableStateOf(true) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Box(Modifier.matchParentSize().pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
+            Box(
+                Modifier.matchParentSize().pointerInput(onDismiss) {
+                    detectTapGestures { if (allowBackdropTap.value) onDismiss() }
+                },
+            )
             ContiguousDialogArea(Modifier.fillMaxSize().safeDrawingPadding(), hostView) {
                 CueEditContent(
                     editingOriginal = editField == "original",
@@ -83,6 +93,7 @@ internal fun CueEditDialog(
                     },
                     onDismiss = onDismiss,
                     modifier = Modifier.padding(horizontal = 16.dp),
+                    onActionsFit = { allowBackdropTap.value = it },
                 )
             }
         }
@@ -100,6 +111,7 @@ internal fun CueEditContent(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onActionsFit: (Boolean) -> Unit = {},
 ) {
     val title = stringResource(
         if (editingOriginal) R.string.subtitle_edit_original_title else R.string.subtitle_edit_translation_title,
@@ -109,10 +121,14 @@ internal fun CueEditContent(
     )
     val invalid = editingOriginal && editDraft.isBlank()
     val requiredMessage = stringResource(R.string.subtitle_edit_original_required)
-    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         // A landscape IME can leave less than 100 dp. Keep a single field in composition
         // so moving the actions alongside it never drops focus or restarts input.
         val short = maxHeight < 220.dp
+        // An obstructing system hint can leave less than one 48 dp action row. Hide the
+        // actions instead of showing compressed buttons or letting a background tap dismiss.
+        val actionsFit = maxHeight >= 48.dp
+        SideEffect { onActionsFit(actionsFit) }
         val icons = maxWidth < (if (short) 420.dp else 280.dp)
         // The hint and actions share the width of their widest child. Reserve space for
         // the field after accounting for the surface padding and the gap between columns.
@@ -147,7 +163,11 @@ internal fun CueEditContent(
             }
         }
         Surface(
-            modifier = Modifier.widthIn(max = if (short) 720.dp else 560.dp)
+            // Preserve a full editing row behind the temporary clip. Do not constrain
+            // the normal keyboard layout or change the IME/focus to dismiss a system hint.
+            modifier = Modifier.then(
+                if (actionsFit) Modifier else Modifier.requiredHeightIn(min = 96.dp),
+            ).widthIn(max = if (short) 720.dp else 560.dp)
                 .fillMaxWidth().semantics { paneTitle = title },
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -200,7 +220,7 @@ internal fun CueEditContent(
                         }
                     }
                     // Keep the warning outside the scrolling body. Give buttons first claim on height.
-                    if (short) {
+                    if (short && actionsFit) {
                         Column(
                             modifier = Modifier.widthIn(max = (rowWidth - fieldFloor).coerceAtLeast(104.dp)),
                             verticalArrangement = Arrangement.spacedBy(4.dp),

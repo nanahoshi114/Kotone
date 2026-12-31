@@ -207,7 +207,12 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
             throw cancelled
         } catch (error: Exception) {
             if (!stillActive(job.id)) return
-            db.whisper().fail(job.id, center.appContext.resolveUserError(error, R.string.whisper_error_failed))
+            val message = center.appContext.resolveUserError(error, R.string.whisper_error_failed)
+            if (error is WhisperException && error.remoteJobEnded) {
+                db.whisper().failEndedRemote(job.id, message)
+            } else {
+                db.whisper().fail(job.id, message)
+            }
         }
     }
 

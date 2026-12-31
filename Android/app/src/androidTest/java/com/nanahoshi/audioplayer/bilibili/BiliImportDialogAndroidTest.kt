@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.nanahoshi.audioplayer.data.BiliImportRequests
 import com.nanahoshi.audioplayer.ui.bilibili.BiliImportDialog
+import com.nanahoshi.audioplayer.ui.components.revealDialogAction
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -18,6 +19,15 @@ class BiliImportDialogAndroidTest {
     private val video = BiliVideoHit("BV1234567890", "video", "UP", "", 2000)
     private val parts = listOf(BiliPart(video.bvid, 41, 1, "one", "UP", 1000, ""),
         BiliPart(video.bvid, 42, 2, "two", "UP", 1000, ""))
+
+    private fun SemanticsNodeInteraction.assertVisibleClickable() =
+        assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+
+    private fun checkConfirmDisabled() {
+        val scrolls = compose.revealDialogAction("按此方式导入")
+        compose.onNodeWithText("按此方式导入").assertIsDisplayed().assertIsNotEnabled()
+        if (scrolls) compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+    }
 
     @Test fun mixedBatchShowsOnlyMultiPartVideoAndStillImportsSinglePart() {
         val requests = BiliImportRequests({ null })
@@ -32,15 +42,38 @@ class BiliImportDialogAndroidTest {
         } }
         compose.onNodeWithText(video.title).assertIsDisplayed()
         compose.onNodeWithText(singleVideo.title).assertDoesNotExist()
-        compose.onNodeWithText("按此方式导入").assertIsNotEnabled()
-        compose.onNodeWithText("分开导入").performClick()
-        compose.onNodeWithText("已选", substring = true).performClick()
-        compose.onNodeWithText("按此方式导入").assertIsNotEnabled()
+        val split = compose.onNodeWithText("分开导入")
+        val grouped = compose.onNodeWithText("统一导入")
+        split.assertVisibleClickable()
+        grouped.assertVisibleClickable()
+        checkConfirmDisabled()
+        compose.runOnIdle { assertNull(imported) }
+
+        split.performTouchInput { click() }
+        compose.runOnIdle {
+            assertNull(imported)
+            val option = requests.prompt.value!!.options.single { it.details.video.bvid == video.bvid }
+            assertEquals(BiliImportMode.SPLIT, option.mode)
+            assertEquals(parts.map { it.cid }.toSet(), option.selected)
+            assertFalse(requests.prompt.value!!.confirming)
+        }
+
+        val selectedAll = compose.onNodeWithText("已选", substring = true)
+        selectedAll.assertVisibleClickable()
+        selectedAll.performTouchInput { click() }
+        checkConfirmDisabled()
+        compose.runOnIdle {
+            assertNull(imported)
+            assertTrue(requests.prompt.value!!.options.single { it.details.video.bvid == video.bvid }.selected.isEmpty())
+        }
+
         // In landscape the second part may not have been composed yet.
         val secondPart = hasText("P2 · two")
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(secondPart)
         compose.onNode(secondPart).assertIsDisplayed().performClick()
-        compose.onNodeWithText("按此方式导入").assertIsEnabled().performClick()
+        compose.runOnIdle { assertNull(imported) }
+        compose.revealDialogAction("按此方式导入")
+        compose.onNodeWithText("按此方式导入").assertVisibleClickable().performTouchInput { click() }
         compose.runOnIdle {
             assertEquals(listOf(listOf(singlePart), listOf(parts[1])), imported!!.map { it.parts })
         }
@@ -53,11 +86,27 @@ class BiliImportDialogAndroidTest {
             LaunchedEffect(Unit) { imported = requests.choose(listOf(BiliVideoDetails(video, parts))) }
             BiliImportDialog(requests)
         } }
-        compose.onNodeWithText("统一导入").performClick()
-        compose.onNodeWithText("按此方式导入").performClick()
-        compose.onNodeWithText("更改导入方式？").assertIsDisplayed()
+        val split = compose.onNodeWithText("分开导入")
+        val grouped = compose.onNodeWithText("统一导入")
+        split.assertVisibleClickable()
+        grouped.assertVisibleClickable()
         compose.runOnIdle { assertNull(imported) }
-        compose.onNodeWithText("确认更改并继续").performClick()
+        grouped.performTouchInput { click() }
+        compose.runOnIdle {
+            assertNull(imported)
+            val option = requests.prompt.value!!.options.single()
+            assertEquals(BiliImportMode.GROUPED, option.mode)
+            assertTrue(option.converts)
+        }
+        compose.revealDialogAction("按此方式导入")
+        compose.onNodeWithText("按此方式导入").assertVisibleClickable().performTouchInput { click() }
+        compose.onNodeWithText("更改导入方式？").assertIsDisplayed()
+        compose.runOnIdle {
+            assertNull(imported)
+            assertTrue(requests.prompt.value!!.confirming)
+        }
+        compose.revealDialogAction("确认更改并继续")
+        compose.onNodeWithText("确认更改并继续").assertVisibleClickable().performTouchInput { click() }
         compose.runOnIdle {
             assertTrue(imported!!.single().conversionConfirmed)
             assertEquals(parts, imported!!.single().parts)

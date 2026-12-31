@@ -1,8 +1,21 @@
 package com.nanahoshi.audioplayer.dlsite
 
 import com.nanahoshi.audioplayer.data.toHttps
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -246,5 +259,173 @@ class DlsitePageParseTest {
         assertTrue(header.contains("dl_session=abc"))
         assertTrue(header.contains("CloudFront-Policy=policy"))
         assertTrue(header.contains("CloudFront-Signature=sign"))
+    }
+
+    @Test
+    fun searchShellParsesIndicesCountAndKeepsRawFetchedBeforeProductFill() {
+        val html = """
+            <ul id="search_result_img_box">
+              <li data-product_id="rj01234567">
+                <div class="work_category type_SOU">
+                  <dt class="work_name"><a>声优 &amp; 作品</a></dt>
+                  <dd class="maker_name"><a>社团</a></dd>
+                </div>
+              </li>
+              <li data-product_id="RJ01234567"><div class="work_category type_SOU">重复节点</div></li>
+              <li data-product_id="RJ02000002"><div class="work_category type_RPG"><dt class="work_name"><a>游戏</a></dt></div></li>
+            </ul>
+        """.trimIndent()
+        val root = buildJsonObject {
+            put("search_result", JsonPrimitive(html))
+            put("page_info", buildJsonObject {
+                put("count", JsonPrimitive(295))
+                put("first_indice", JsonPrimitive(271))
+                put("last_indice", JsonPrimitive(295))
+            })
+        }
+        val shell = DlsiteClient.parseSearchShell(root)
+        assertEquals(295, shell.total)
+        assertEquals(271, shell.firstIndice)
+        assertEquals(295, shell.lastIndice)
+        // fetched 是过滤前的原始 DOM 节点数（含重复与非音声类型），不是去重后的作品数。
+        assertEquals(3, shell.fetched)
+        assertEquals(setOf("RJ01234567", "RJ02000002"), shell.sourceIds)
+        assertEquals(listOf("RJ01234567", "RJ01234567"), shell.works.map { it.workno })
+        assertEquals("声优 & 作品", shell.works[0].title)
+        assertEquals("社团", shell.works[0].circle)
+
+        val stringified = buildJsonObject {
+            put("search_result", JsonPrimitive(""))
+            put("page_info", buildJsonObject {
+                put("count", JsonPrimitive("96"))
+                put("first_indice", JsonPrimitive("61"))
+                put("last_indice", JsonPrimitive("90"))
+            })
+        }
+        val stringShell = DlsiteClient.parseSearchShell(stringified)
+        assertEquals(96, stringShell.total)
+        assertEquals(61, stringShell.firstIndice)
+        assertEquals(90, stringShell.lastIndice)
+        assertEquals(0, stringShell.fetched)
+        assertTrue(stringShell.works.isEmpty())
+
+        val missingPageInfo = DlsiteClient.parseSearchShell(buildJsonObject {
+            put("search_result", JsonPrimitive(html))
+        })
+        assertEquals(0, missingPageInfo.total)
+        assertNull(missingPageInfo.firstIndice)
+        assertNull(missingPageInfo.lastIndice)
+        assertEquals(3, missingPageInfo.fetched)
+    }
+
+    @Test
+    fun pageIndexIsStrictlyParsedAndNeverThrowsForMalformedOrOverflowValues() {
+        for (value in listOf(
+            JsonPrimitive(1), JsonPrimitive(295), JsonPrimitive("1"), JsonPrimitive("2147483647"),
+        )) {
+            assertEquals(value.toString(), value.content.toIntOrNull(), DlsiteClient.parsePageIndex(value))
+        }
+        assertEquals(Int.MAX_VALUE, DlsiteClient.parsePageIndex(JsonPrimitive("2147483647")))
+        for (value in listOf(
+            null, JsonNull,
+            JsonPrimitive(0), JsonPrimitive(-5), JsonPrimitive("0"), JsonPrimitive("-1"),
+            JsonPrimitive("+12"), JsonPrimitive(" 12"), JsonPrimitive("12 "), JsonPrimitive("012"),
+            JsonPrimitive("12.0"), JsonPrimitive("12.5"), JsonPrimitive(12.5), JsonPrimitive("1e3"),
+            JsonPrimitive(""), JsonPrimitive("abc"), JsonPrimitive(true),
+            JsonPrimitive("2147483648"), JsonPrimitive(2147483648L), JsonPrimitive(Long.MAX_VALUE),
+            JsonPrimitive("999999999999999999999"), JsonArray(emptyList()), JsonObject(emptyMap()),
+        )) {
+            assertNull(value.toString(), DlsiteClient.parsePageIndex(value))
+        }
+        val malformed = Json.parseToJsonElement(
+            """{"search_result":"","page_info":{"count":"bad","first_indice":1.5,"last_indice":999999999999999999999999}}""",
+        ) as JsonObject
+        val malformedShell = DlsiteClient.parseSearchShell(malformed)
+        assertEquals(0, malformedShell.total)
+        assertNull(malformedShell.firstIndice)
+        assertNull(malformedShell.lastIndice)
+        for (raw in listOf("""{"search_result":"","page_info":[]}""", """{"search_result":"","page_info":"oops"}""",
+            """{"search_result":"","page_info":{"first_indice":null,"last_indice":["1"]}}""")) {
+            val shell = DlsiteClient.parseSearchShell(Json.parseToJsonElement(raw) as JsonObject)
+            assertEquals(0, shell.total)
+            assertNull(shell.firstIndice)
+            assertNull(shell.lastIndice)
+        }
+    }
+
+    @Test
+    fun dlsitePageKeepsLegacyConstructorAndDefaultsIndicesToNull() {
+        val hit = DlsiteHit("RJ01234567", "标题", "社团", null)
+        val legacy = DlsitePage(listOf(hit), 40, 20)
+        assertEquals(40, legacy.total)
+        assertEquals(20, legacy.fetched)
+        assertNull(legacy.firstIndice)
+        assertNull(legacy.lastIndice)
+        val defaultFetched = DlsitePage(listOf(hit, hit), 40)
+        assertEquals(2, defaultFetched.fetched)
+        val extended = DlsitePage(listOf(hit), 40, 20, 21, 40)
+        assertEquals(21, extended.firstIndice)
+        assertEquals(40, extended.lastIndice)
+        assertEquals(extended, legacy.copy(firstIndice = 21, lastIndice = 40))
+    }
+
+    @Test
+    fun searchReturnsServerIndicesAndRawFetchedAfterFillFromProducts() = runBlocking {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<Request>())
+        val html = """
+            <ul id="search_result_img_box">
+              <li data-product_id="rj01234567">
+                <div class="work_category type_SOU"><dt class="work_name"><a>原始标题</a></dt></div>
+              </li>
+              <li data-product_id="RJ01234567">
+                <div class="work_category type_SOU"><dt class="work_name"><a>重复节点</a></dt></div>
+              </li>
+              <li data-product_id="RJ03000003"><dt class="work_name"><a>待补全类型</a></dt></li>
+            </ul>
+        """.trimIndent()
+        val root = OkHttpClient.Builder().cookieJar(object : CookieJar {
+            override fun loadForRequest(url: HttpUrl): List<Cookie> = emptyList()
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = Unit
+        }).addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val url = request.url
+            val body = when {
+                "/fsr/" in url.encodedPath -> buildJsonObject {
+                    put("search_result", JsonPrimitive(html))
+                    put("page_info", buildJsonObject {
+                        put("count", JsonPrimitive(295))
+                        put("first_indice", JsonPrimitive(271))
+                        put("last_indice", JsonPrimitive(295))
+                    })
+                }.toString()
+                url.encodedPath.endsWith("product.json") -> when {
+                    url.queryParameter("workno").orEmpty().contains("1234567") ->
+                        """[{"workno":"RJ1234567","work_name":"补全标题","work_type":"SOU"}]"""
+                    url.queryParameter("workno").orEmpty().contains("3000003") ->
+                        """[{"workno":"RJ3000003","work_name":"游戏","work_type":"RPG"}]"""
+                    else -> "[]"
+                }
+                else -> "[]"
+            }
+            val code = if ("/fsr/" in url.encodedPath || url.encodedPath.endsWith("product.json")) 200 else 404
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code)
+                .message("fixture").body(body.toResponseBody()).build()
+        }.build()
+        val client = DlsiteClient({ null }, {}, {}, root)
+        val page = client.search("自然音", "", emptyList(), true, "dl_d", 10)
+
+        assertEquals(295, page.total)
+        assertEquals(271, page.firstIndice)
+        assertEquals(295, page.lastIndice)
+        assertTrue(page.works.size < page.fetched)
+        assertEquals(3, page.fetched)
+        assertEquals(setOf("RJ01234567", "RJ03000003"), page.sourceIds)
+        assertEquals(listOf("RJ01234567", "RJ01234567"), page.works.map { it.workno })
+        assertEquals(listOf("补全标题", "补全标题"), page.works.map { it.title })
+        val searchRequest = requests.first { "/fsr/" in it.url.encodedPath }
+        val segments = searchRequest.url.pathSegments
+        assertTrue(segments.containsAll(listOf("per_page", "20", "page", "10")))
+        assertTrue(requests.any { it.url.encodedPath.endsWith("product.json") })
     }
 }

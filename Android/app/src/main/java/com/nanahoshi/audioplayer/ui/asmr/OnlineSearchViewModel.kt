@@ -621,7 +621,7 @@ internal suspend fun runSearchPage(
         asmrPaging.succeed(asmrNext, pageHasMore(asmrPage.works.size, asmrPage.page, asmrPage.total))
     }
     if (dlsitePage != null) {
-        dlsitePaging.succeed(dlsiteNext, pageHasMore(dlsitePage.fetched, dlsiteNext, dlsitePage.total))
+        dlsitePaging.succeedDlsite(dlsiteNext, dlsitePage)
     }
     SearchPageOutcome(listed, asmrResult, dlsiteResult)
 }

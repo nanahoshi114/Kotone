@@ -229,4 +229,97 @@ class OnlineSearchMergeTest {
         assertFalse(outcome.works.single().fromAsmr)
         assertFalse(outcome.works.single().asmrMissing)
     }
+
+    @Test
+    fun repeatedDlsitePageStopsWithoutDroppingEarlierItems() = runBlocking {
+        val dl = SourcePaging()
+        val asmr = SourcePaging()
+        val page = DlsitePage((1..20).map { dlsiteItem("RJ1000$it") }, total = 80)
+        var shown = emptyList<OnlineHit>()
+        val calls = mutableListOf<Int>()
+        repeat(3) {
+            shown = runSearchPage(
+                baseline = shown, asmrPaging = asmr, dlsitePaging = dl,
+                reset = it == 0, skipDlsite = false, skipAsmr = true,
+                fetchAsmr = { error("unexpected source") },
+                fetchDlsite = { n -> calls += n; page },
+                lookupCatalog = { error("unexpected lookup") }, onProvisional = {},
+            ).works
+        }
+        assertEquals(page.works.map { it.workno }, shown.map { it.sourceId })
+        assertEquals(listOf(1, 2), calls)
+        assertFalse(dl.hasMore)
+    }
+
+    @Test
+    fun dlsiteUsesReturnedRangesRatherThanTheRequestedPageSize() {
+        val paging = SourcePaging()
+        for (page in 1..10) {
+            val first = 30 * (page - 1) + 1
+            val last = minOf(30 * page, 295)
+            val items = (first..last).flatMap { n -> List(3) { dlsiteItem("RJ1000$n") } }
+            paging.succeedDlsite(page, DlsitePage(items, 295, firstIndice = first, lastIndice = last))
+            assertEquals(page < 10, paging.hasMore)
+        }
+        paging.reset()
+        paging.succeedDlsite(1, DlsitePage(listOf(dlsiteItem("RJ000001")), 2, firstIndice = 1, lastIndice = 1))
+        assertTrue(paging.hasMore)
+        paging.succeedDlsite(2, DlsitePage(listOf(dlsiteItem("RJ000002")), 2, firstIndice = 2, lastIndice = 2))
+        assertFalse(paging.hasMore)
+    }
+
+    @Test
+    fun dlsiteRejectsInconsistentRangesAndDoesNotTreatFilteringAsARepeatedPage() {
+        val paging = SourcePaging()
+        val items = (1..20).map { dlsiteItem("RJ0000$it") }
+        for ((first, last) in listOf(null to null, 1 to null, null to 40, 0 to 40, 1 to 41, 40 to 1, 21 to 40, 1 to 40)) {
+            paging.reset()
+            paging.succeedDlsite(1, DlsitePage(items, 40, firstIndice = first, lastIndice = last))
+            assertTrue(paging.hasMore)
+        }
+        paging.reset()
+        paging.succeedDlsite(1, DlsitePage(items, 100, firstIndice = 1, lastIndice = 20))
+        paging.succeedDlsite(2, DlsitePage(emptyList(), 100, fetched = 20, firstIndice = 81, lastIndice = 100))
+        assertTrue(paging.hasMore)
+        paging.succeedDlsite(3, DlsitePage(emptyList(), 100, fetched = 0))
+        assertFalse(paging.hasMore)
+    }
+
+    @Test
+    fun dlsiteOverlapWithAsmrAndRetryDoNotSkipOrExhaustTheNextPage() = runBlocking {
+        val dl = SourcePaging()
+        val asmr = SourcePaging()
+        val calls = mutableListOf<Int>()
+        var shown = emptyList<OnlineHit>()
+        repeat(3) { step ->
+            val result = runSearchPage(
+                baseline = shown, asmrPaging = asmr, dlsitePaging = dl, reset = step == 0, skipDlsite = false,
+                fetchAsmr = { AsmrPage(listOf(asmrItem("RJ000100")), 1, 1) },
+                fetchDlsite = { page ->
+                    calls += page
+                    if (step == 1) throw IOException("fixture")
+                    val rows = if (page == 1) listOf(dlsiteItem("RJ100"))
+                    else listOf(dlsiteItem("RJ100"), dlsiteItem("RJ101"))
+                    DlsitePage(rows, 3, firstIndice = page, lastIndice = if (page == 1) 1 else 3)
+                },
+                lookupCatalog = { CatalogLookup.Missing }, onProvisional = {},
+            )
+            shown = result.works
+            assertEquals(step < 2, dl.hasMore)
+            assertEquals(step == 1, result.dlsiteResult?.isFailure)
+        }
+        assertEquals(listOf(1, 2, 2), calls)
+        assertEquals(listOf("RJ000100", "RJ101"), shown.map { it.sourceId })
+    }
+
+    @Test
+    fun dlsiteTrustsAdvancingRangesEvenWhenVisibleIdsRepeat() {
+        val paging = SourcePaging()
+        val rows = listOf(dlsiteItem("RJ000123"))
+        paging.succeedDlsite(1, DlsitePage(rows, 3, firstIndice = 1, lastIndice = 1))
+        paging.succeedDlsite(2, DlsitePage(rows, 3, firstIndice = 2, lastIndice = 2))
+        assertTrue(paging.hasMore)
+        paging.succeedDlsite(3, DlsitePage(rows, 3, firstIndice = 2, lastIndice = 2))
+        assertFalse(paging.hasMore)
+    }
 }
