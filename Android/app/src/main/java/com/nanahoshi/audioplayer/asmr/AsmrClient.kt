@@ -19,6 +19,7 @@ import com.nanahoshi.audioplayer.data.parseJsonArrayOrNull
 import com.nanahoshi.audioplayer.data.parseJsonObjectOrNull
 import com.nanahoshi.audioplayer.data.readFullText
 import com.nanahoshi.audioplayer.data.readRemoteTextPreview
+import com.nanahoshi.audioplayer.data.sha256Hex
 import com.nanahoshi.audioplayer.data.withResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +34,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.net.URLEncoder
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingError
@@ -203,6 +207,59 @@ class AsmrClient internal constructor(
     }
 
     internal fun cachedSourceId(workId: Long): String? = synchronized(sourceIds) { sourceIds[workId] }
+
+    // Exact stream only: never infer the size from the work total, title or duration.
+    // The queue can outlive this process, so fall back to a headers-only request.
+    private val streamSizes = object : LinkedHashMap<String, Long>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 512
+    }
+    private val metadataClient by lazy {
+        client.newBuilder().cookieJar(CookieJar.NO_COOKIES).callTimeout(2500, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false).followSslRedirects(false).build()
+    }
+
+    internal suspend fun streamSize(url: String?): Long? {
+        val target = url?.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+            ?: return null
+        val key = sha256Hex(url)
+        synchronized(streamSizes) { streamSizes[key] }?.let { return it }
+        val head = Request.Builder().url(target).head()
+            .header("User-Agent", USER_AGENT).header("Referer", REFERER).header("Origin", ORIGIN)
+            .header("Accept-Encoding", "identity").build()
+        return try {
+            metadataClient.newCall(head).withResponse { response ->
+                if (response.code != 200) return@withResponse null
+                response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }?.also {
+                    synchronized(streamSizes) { streamSizes[key] = it }
+                }
+            }
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+    }
+
+    private fun parseNodes(array: JsonArray): List<AsmrNode> = array.jsonObjects().map(::parseNode)
+
+    private fun parseNode(obj: JsonObject): AsmrNode {
+        val children = obj.jsonArray("children")?.let(::parseNodes).orEmpty()
+        val stream = obj.jsonStringOrEmpty("mediaStreamUrl").ifBlank { obj.jsonStringOrEmpty("mediaDownloadUrl") }.ifBlank { null }
+        if (stream != null) {
+            val key = sha256Hex(stream)
+            val size = obj.jsonLong("size")?.takeIf { it > 0 }
+            synchronized(streamSizes) {
+                if (size != null) streamSizes[key] = size else streamSizes.remove(key)
+            }
+        }
+        return AsmrNode(
+            title = obj.jsonStringOrEmpty("title").ifBlank { "未命名" },
+            type = obj.jsonStringOrEmpty("type"),
+            children = children,
+            streamUrl = stream,
+            durationMs = ((obj.jsonDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0),
+            hash = obj.jsonStringOrEmpty("hash"),
+        )
+    }
 
     suspend fun preview(input: String): AsmrPreview = withContext(Dispatchers.IO) {
         val info = workInfo(input)
@@ -538,21 +595,6 @@ class AsmrClient internal constructor(
             return null
         }
     }
-}
-
-private fun parseNodes(array: JsonArray): List<AsmrNode> = array.jsonObjects().map(::parseNode)
-
-private fun parseNode(obj: JsonObject): AsmrNode {
-    val children = obj.jsonArray("children")?.let(::parseNodes).orEmpty()
-    val stream = obj.jsonStringOrEmpty("mediaStreamUrl").ifBlank { obj.jsonStringOrEmpty("mediaDownloadUrl") }.ifBlank { null }
-    return AsmrNode(
-        title = obj.jsonStringOrEmpty("title").ifBlank { "未命名" },
-        type = obj.jsonStringOrEmpty("type"),
-        children = children,
-        streamUrl = stream,
-        durationMs = ((obj.jsonDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0),
-        hash = obj.jsonStringOrEmpty("hash"),
-    )
 }
 
 private fun JsonArray?.toCatalog(): List<AsmrCatalogItem> = jsonObjects().mapNotNull { item ->

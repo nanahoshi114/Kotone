@@ -4,9 +4,15 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import coil.ImageLoader
+import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
+import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -79,10 +85,33 @@ class TempMediaStoreTest {
                     copyStreamToFile("abcd".byteInputStream(), it, null, maxBytes = max, bufferSize = 2, progress = progress)
                 } else file.writeText("abcd")
             }
-            assertTrue(runCatching { store.prepareTempAudio(row) }.exceptionOrNull() is UserFacingException)
+            val failure = runCatching { store.prepareTempAudio(row) }.exceptionOrNull() as UserFacingException
+            assertEquals(TextRef.Res(R.string.temp_media_over_limit), failure.userText)
             assertEquals(3L, budget)
             assertTrue(store.entryDir(key).listFiles().orEmpty().isEmpty())
             assertNull(store.existingReadyFile(key))
+        }
+    }
+
+    @Test fun partialIsCountedOnceAndReleasedOnCancellation() = runBlocking {
+        val ready = CompletableDeferred<Unit>()
+        val store = TempMediaStore(cacheDir, { 9L }, { cache.protect(it) }, cache::release) { _, part, _, _ ->
+            part.writeText("abcd")
+            ready.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        withTimeout(5000) {
+            val transfer = async { store.prepareTempAudio(row) }
+            ready.await()
+            store.withLease(store.entryDir(key)) {
+                assertEquals(5L, store.availableBytes("yt:next"))
+                assertEquals(9L, store.availableBytes(key))
+                store.cleanup()
+                assertEquals(5L, store.availableBytes("yt:next"))
+                transfer.cancelAndJoin()
+                assertEquals(9L, store.availableBytes("yt:next"))
+                assertEquals(0L, store.usageBytes())
+            }
         }
     }
 
@@ -93,10 +122,14 @@ class TempMediaStoreTest {
             file.writeText("abc")
         }
         val other = row.copy(workno = "def")
+        assertEquals(5L, store.availableBytes("yt:def"))
+        assertFalse(store.entryDir("yt:def").exists())
         store.withLease(store.entryDir(key)) {
             store.prepareTempAudio(row)
+            assertEquals(2L, store.availableBytes("yt:def"))
             assertTrue(runCatching { store.prepareTempAudio(other) }.exceptionOrNull() is UserFacingException)
         }
+        assertEquals(5L, store.availableBytes("yt:def"))
         assertTrue(store.prepareTempAudio(other).exists())
         assertEquals(listOf(5L, 2L, 5L), budgets)
     }

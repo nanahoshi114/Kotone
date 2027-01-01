@@ -91,6 +91,19 @@ data class ContentIdentity(val contentKey: String, val workKey: String, val sour
             return identify(source, work, stored.fileKey, stored.path, stored.remoteUrl)
         }
 
+        // Jobs can outlive the playback queue. Only accept keys our own identity builder emits.
+        internal fun workCodeForAudioKey(key: String?): String? {
+            val parts = key?.takeIf { it.portableKey() }?.split(':', limit = 4) ?: return null
+            if (parts.size != 4 || !WorkIds.matches(parts[1])) return null
+            val source = when (parts[0]) {
+                "asmr" -> TrackSource.ASMR
+                "dlsite" -> TrackSource.DLSITE
+                else -> return null
+            }
+            val file = if (parts[2] == "orig") "original:" + parts[3] else parts[3]
+            return parts[1].takeIf { identify(source, it, file, null, null)?.contentKey == key }
+        }
+
         private fun identify(
             source: TrackSource, work: String?, file: String?, local: String?, remote: String?,
         ): ContentIdentity? {

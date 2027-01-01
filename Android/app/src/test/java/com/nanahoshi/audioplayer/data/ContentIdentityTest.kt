@@ -17,6 +17,21 @@ class ContentIdentityTest {
     private fun remote(source: TrackSource, code: String, file: String?) =
         RemotePlayable("voice", null, null, "https://example.invalid/", source, "", workno = code, fileKey = file)
 
+    @Test fun detachedWhisperWorkCodesRequireCanonicalScopedAudioKeys() {
+        for (source in listOf(ASMR, DLSITE)) {
+            for (file in listOf("file", "folder/track.wav", "folder/part:2.wav")) {
+                val key = checkNotNull(ContentIdentity.resolve(remote(source, "RJ00123456", file))).contentKey
+                assertEquals("RJ00123456", ContentIdentity.workCodeForAudioKey(key))
+            }
+        }
+        assertEquals("VJ000123", ContentIdentity.workCodeForAudioKey("dlsite:VJ000123:orig:Tr01.wav"))
+        for (bad in listOf(null, "yt:RJ01234567", "asmr:42:key:track", "asmr:RJ000123:key:",
+            "asmr:RJ000123:key:../track", "dlsite:RJ000123:key:track", "asmr:RJ000123:play:track",
+            "asmr:RJ000123:key:https://example.org/file", "dlsite:RJ000123:orig:/outside")) {
+            assertNull(ContentIdentity.workCodeForAudioKey(bad))
+        }
+    }
+
     @Test fun videoKeysNeverUsePageOrFoldCase() {
         val bili = base.copy(source = BILIBILI, bvid = "BVabc", page = 42)
         assertNull(ContentIdentity.resolve(bili))

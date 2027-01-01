@@ -91,6 +91,7 @@ internal fun subtitleDecision(
         (plan.approvedOperations.isNotEmpty() && required !in plan.approvedOperations)
     ) return SubtitleDecision.RECHECK
     if (temporary) {
+        if (tempCapacity?.exceeded == true) return SubtitleDecision.RECHECK
         return if (currentKey != target.contentKey && !originalConfirmed) SubtitleDecision.WRONG_TARGET
         else SubtitleDecision.TEMP_MEDIA
     }

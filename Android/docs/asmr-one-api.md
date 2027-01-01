@@ -303,6 +303,8 @@ GET /api/tracks/{数字 id}?v=2
 | `work` | `{ "id", "source_id", "source_type" }` |
 | `workTitle` | 作品标题 |
 
+听写预检按实际选用的流地址摘要，在内存中匹配节点的正数 `size`（单文件字节数）。未命中时只对有效的 HTTPS 媒体地址尝试无 Cookie 的 `HEAD`，无法取得可靠长度则标记未知，不下载正文。未入库听写使用限定内容键关联在线队列；作品背景优先使用完整的 `workSourceId`，不从站内数字 ID 重建 RJ 号。
+
 播放或下载时用 `mediaStreamUrl`，它为空再用 `mediaDownloadUrl`。这两个地址的主机是 CDN，不是上面四个 API 镜像。下载器只在主机属于那四个 API 域名时才换镜像，不会把 CDN 地址改写成 API 地址。
 
 2026-09-29 对一条 mp3 发了 `Range: bytes=0-15`（只要文件开头 16 字节）：

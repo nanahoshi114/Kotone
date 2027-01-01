@@ -173,7 +173,7 @@ Phase 3B（`C04 / C06 / C07 / C08`）核心与 Compose UI 已全部接入（沿�
 Phase 3C（`C09 / C10`）核心与 Compose UI 已全部接入（沿用 Room v27，零数据库迁移）：
 
 - **C09 数据与迁移（`SettingsScreen` / `SettingsViewModel`）**：「设置 → 数据与迁移」提供「导出迁移包」与「导入迁移包」入口，经 SAF `CreateDocument`（默认文件名 `audioplayer-backup-yyyyMMdd.json`）与 `OpenDocument` 读写 JSON。导出前弹出确认窗声明白名单范围与零凭证/零本地音频保证，并提供默认关闭的「同时导出最近播放与搜索历史」复选框；导入先经 `readAndInspectUri` 单次流式解码校验并展示导出时间、平台及各分类条数预览弹窗，仅当 `preview.hasPrivacyData` 为真时呈现默认关闭的隐私历史导入复选框，确认后调用 `importBundle` 合并并弹窗汇报合并条数及 `skippedPlaylistItems`。全程以 `exportingBackup` / `importingBackup` 防重复提交，并通过 `graph.showError` 安全呈现 `PortableBackupException`。
-- **C10 临时听写缓存模式与缓存分项（`SubtitlePrepSheet` / `CacheScreen`）**：当 `readiness.needsLibrarySave && readiness.supportsTempMedia` 时，`SubtitlePrepSheet` 展示二选一单选卡（默认选中「仅临时缓存生成（不入库）」，隐藏入库/下载与 DLsite 下载方式卡、保留云端上传确认，提交 `SubtitlePrepOperation.TEMP_MEDIA_ONLY` + `tempMediaConfirmed = true`；切换至「加入音频库并下载后生成」则恢复原有确认流程）。`CacheViewModel` 与 `CacheSettingsBody` 在刷新、调整上限与清理时同步统计 `graph.tempMedia.usageBytes()` 并在存储卡片中展示临时听写缓存分项占用与 24 小时清理边界。
+- **C10 临时听写缓存模式与缓存分项（`SubtitlePrepSheet` / `CacheScreen`）**：当 `readiness.needsLibrarySave && readiness.supportsTempMedia` 时，`SubtitlePrepSheet` 展示二选一单选卡（默认选中「仅临时缓存生成（不入库）」，隐藏入库/下载与 DLsite 下载方式卡、保留云端上传确认，提交 `SubtitlePrepOperation.TEMP_MEDIA_ONLY` + `tempMediaConfirmed = true`；切换至「加入音频库并下载后生成」则恢复原有确认流程）。若超过当前临时缓存可用上限，预检显示文件大小和限额、禁止临时提交，不自动入库。大小未知时提示可用上限但仍允许尝试。`CacheViewModel` 与 `CacheSettingsBody` 在刷新、调整上限与清理时同步统计 `graph.tempMedia.usageBytes()` 并在存储卡片中展示临时听写缓存分项占用与 24 小时清理边界。
 
 ## 外部目录重扫与修复
 

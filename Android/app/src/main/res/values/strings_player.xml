@@ -383,6 +383,11 @@
     <string name="a11y_player_recovery_dismiss">忽略恢复建议</string>
     <string name="player_started_temp_subtitle">正在缓存临时音频并生成字幕，不加入音频库</string>
     <string name="player_started_temp_subtitle_translate">正在缓存临时音频并生成翻译字幕，不加入音频库</string>
+    <string name="temp_media_over_limit">音频超过临时缓存可用容量，请选择「加入音频库并下载后生成」。</string>
+    <string name="subtitle_prep_temp_over_limit">此音频为 %1$s，超过临时缓存上限 %2$s。请选择「加入音频库并下载后生成」。</string>
+    <string name="subtitle_prep_temp_full">临时缓存暂无可用空间。请等待其他任务结束，或选择「加入音频库并下载后生成」。</string>
+    <string name="subtitle_prep_temp_unavailable">临时缓存空间不足，无法使用此方式。</string>
+    <string name="subtitle_prep_temp_unknown_size">暂时无法确认音频大小。临时缓存最多可用 %1$s，超限时会停止缓存。</string>
     <string name="temp_media_download_failed">临时音频准备失败，请重试</string>
 
     <!-- Phase 3C：临时听写音频模式选择（C10） -->

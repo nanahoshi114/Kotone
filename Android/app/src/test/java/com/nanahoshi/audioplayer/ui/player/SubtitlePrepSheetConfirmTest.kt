@@ -1,9 +1,6 @@
 package com.nanahoshi.audioplayer.ui.player
 
-import com.nanahoshi.audioplayer.data.DlsiteDownloadMode
-import com.nanahoshi.audioplayer.data.SubtitlePrepOperation
-import com.nanahoshi.audioplayer.data.SubtitlePrepTarget
-import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,6 +34,30 @@ class SubtitlePrepSheetConfirmTest {
         durationMs = 30_000L,
         supportsTempMedia = true,
     )
+
+    @Test fun oversizeOnlyBlocksTemporaryStorageAndCannotImplicitlyImport() {
+        val ready = inspectReadiness(baseFacts.copy(cloud = true))
+        fun confirm(size: Long?, temporary: Boolean, budget: Long = TEMP_MEDIA_MAX_BYTES) =
+            canConfirmSubtitlePrep(
+                ready.copy(tempCapacity = TempMediaCapacity(size, budget)),
+                wantTranslate = false, librarySaveConfirmed = true, downloadConfirmed = true,
+                cloudUploadConfirmed = true, selectedDlsiteMode = null, useTempMedia = temporary,
+            )
+        assertFalse(confirm(282723964L, true))
+        assertTrue(confirm(282723964L, false))
+        assertTrue(confirm(TEMP_MEDIA_MAX_BYTES, true))
+        assertTrue(confirm(1L, true))
+        assertTrue(confirm(null, true))
+        assertFalse(confirm(null, true, 0))
+        assertFalse(confirm(100, true, 99))
+        val plan = buildConfirmedSubtitlePlan(
+            ready, 1, false, false, "engine", "service", true,
+            librarySaveConfirmed = true, downloadConfirmed = true, cloudUploadConfirmed = true, dlsiteMode = null,
+        )
+        val full = ready.copy(tempCapacity = TempMediaCapacity(100, 99))
+        assertEquals(SubtitleDecision.RECHECK, subtitleDecision(plan, full, target.contentKey, "engine", "service"))
+        assertEquals(SubtitleDecision.TEMP_MEDIA, subtitleDecision(plan, ready, target.contentKey, "engine", "service"))
+    }
 
     @Test
     fun tempModeSkipsLibraryDownloadAndDlsiteModeCheckboxes() {

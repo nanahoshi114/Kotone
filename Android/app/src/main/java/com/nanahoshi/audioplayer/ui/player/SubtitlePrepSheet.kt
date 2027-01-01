@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import com.nanahoshi.audioplayer.data.ByteSizeFormatter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -87,7 +88,9 @@ internal fun canConfirmSubtitlePrep(
     if (readiness.jaMissingSplitOrOriginal) return false
     if (!readiness.blockingReason.isNullOrBlank()) return false
     if (readiness.isCloudEngine && !cloudUploadConfirmed) return false
-    if (useTempMedia && readiness.needsLibrarySave && readiness.supportsTempMedia) return true
+    if (useTempMedia && readiness.needsLibrarySave && readiness.supportsTempMedia) {
+        return readiness.tempCapacity?.exceeded != true
+    }
     if (readiness.needsLibrarySave && !librarySaveConfirmed) return false
     if (readiness.needsDownload && !downloadConfirmed) return false
     if (!readiness.audioReady && !readiness.needsLibrarySave && !readiness.needsDownload) return false
@@ -324,6 +327,7 @@ fun SubtitlePrepSheet(
                 ) {
                     TempMediaModeChoiceCard(
                         useTempMedia = useTempMedia,
+                        tempEnabled = readiness.tempCapacity?.exceeded != true,
                         onSelectTempMedia = { useTempMedia = it },
                     )
                 }
@@ -482,11 +486,27 @@ private fun AudioReadinessRow(
     readiness: SubtitlePrepReadiness,
     useTempMedia: Boolean = false,
 ) {
+    val capacity = readiness.tempCapacity
     val (tone, badge, detail) = when {
         readiness.audioReady && !readiness.needsLibrarySave && !readiness.needsDownload -> Triple(
             StatusTone.Success,
             stringResource(R.string.subtitle_prep_status_ready),
             stringResource(R.string.subtitle_prep_audio_ready),
+        )
+        useTempMedia && capacity?.exceeded == true -> Triple(
+            StatusTone.Error,
+            stringResource(R.string.subtitle_prep_status_blocked),
+            if (capacity.availableBytes == 0L) stringResource(R.string.subtitle_prep_temp_full)
+            else stringResource(
+                R.string.subtitle_prep_temp_over_limit,
+                ByteSizeFormatter.format(capacity.sizeBytes),
+                ByteSizeFormatter.format(capacity.availableBytes),
+            ),
+        )
+        useTempMedia && capacity != null && capacity.sizeBytes == null -> Triple(
+            StatusTone.Active,
+            stringResource(R.string.subtitle_prep_status_action_needed),
+            stringResource(R.string.subtitle_prep_temp_unknown_size, ByteSizeFormatter.format(capacity.availableBytes)),
         )
         useTempMedia -> Triple(
             StatusTone.Active,
@@ -666,13 +686,15 @@ private fun SubtitlePrepChecklistRow(
 @Composable
 private fun TempMediaModeChoiceCard(
     useTempMedia: Boolean,
+    tempEnabled: Boolean,
     onSelectTempMedia: (Boolean) -> Unit,
 ) {
     val options = listOf(
         Triple(
             true,
             stringResource(R.string.subtitle_prep_temp_mode_ephemeral_title),
-            stringResource(R.string.subtitle_prep_temp_mode_ephemeral_summary),
+            stringResource(if (tempEnabled) R.string.subtitle_prep_temp_mode_ephemeral_summary
+                else R.string.subtitle_prep_temp_unavailable),
         ),
         Triple(
             false,
@@ -699,6 +721,7 @@ private fun TempMediaModeChoiceCard(
             Spacer(Modifier.height(4.dp))
             options.forEach { (ephemeral, title, summary) ->
                 val selected = useTempMedia == ephemeral
+                val enabled = !ephemeral || tempEnabled
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -706,6 +729,7 @@ private fun TempMediaModeChoiceCard(
                         .selectable(
                             selected = selected,
                             role = Role.RadioButton,
+                            enabled = enabled,
                             onClick = { onSelectTempMedia(ephemeral) },
                         )
                         .padding(vertical = 6.dp),
@@ -713,6 +737,7 @@ private fun TempMediaModeChoiceCard(
                 ) {
                     RadioButton(
                         selected = selected,
+                        enabled = enabled,
                         onClick = null,
                         modifier = Modifier.padding(top = 2.dp),
                     )

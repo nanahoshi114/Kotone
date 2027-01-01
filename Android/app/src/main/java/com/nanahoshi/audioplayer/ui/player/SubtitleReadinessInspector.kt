@@ -63,7 +63,10 @@ internal class SubtitleReadinessInspector(private val graph: AppGraph, private v
                 else -> false
             },
         )).let { info ->
-            if (row.source == TrackSource.DLSITE && saved != null) {
+            if (info.supportsTempMedia) {
+                val size = if (row.source == TrackSource.ASMR) graph.asmr.streamSize(row.remoteUrl) else null
+                info.copy(tempCapacity = TempMediaCapacity(size, graph.tempMedia.availableBytes(identity.contentKey)))
+            } else if (row.source == TrackSource.DLSITE && saved != null) {
                 info.copy(partialDownloadSupported = info.partialDownloadSupported &&
                     com.nanahoshi.audioplayer.data.supportsDownloadMode(DlsiteDownloadMode.PARTIAL, saved.fileHash))
             } else info

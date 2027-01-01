@@ -78,6 +78,8 @@ class TempMediaStore internal constructor(
     // Unknown-length streams can consume the full pool. Reserve it exclusively for
     // one writer; ready-file reads and lease updates never wait for network I/O.
     private val transferBudget = Mutex()
+    // There is only one writer. Read its live length under gate, alongside published files.
+    private var activePartial: File? = null
     private val directoryName = Regex("[a-f0-9]{24}")
 
     internal fun entryDir(key: String) = File(root, sha256Hex(key).take(24))
@@ -208,6 +210,16 @@ class TempMediaStore internal constructor(
         }
     }
 
+    // Share the budget with the actual transfer. Never reserve space or touch TTL during preflight.
+    internal suspend fun availableBytes(contentKey: String): Long = availableFor(entryDir(contentKey))
+
+    private suspend fun availableFor(dir: File): Long = gate.withLock {
+        if (dir in jobs) return@withLock 0L
+        val reserved = leases.keys.sumOf { entry -> if (entry == dir) 0L else File(entry, "audio").length() }
+        val writing = activePartial?.takeUnless { it.parentFile == dir }?.length() ?: 0L
+        (minOf(TEMP_MEDIA_MAX_BYTES, limit()) - reserved - writing).coerceAtLeast(0L)
+    }
+
     suspend fun prepareTempAudio(row: QueuedTrack, progress: TempProgress? = null): File = withContext(Dispatchers.IO) {
         val key = ContentIdentity.resolve(row)?.contentKey ?: tempFailure()
         if (!key.portableKey() || row.source.name !in supportedSources ||
@@ -222,25 +234,18 @@ class TempMediaStore internal constructor(
                     val partial = File(dir, "audio.${UUID.randomUUID()}.part")
                     val audio = File(dir, "audio")
                     try {
-                        val maxTransferBytes = minOf(TEMP_MEDIA_MAX_BYTES, limit()).coerceAtLeast(1L)
-                        // Other preparations may have published audio but still hold
-                        // their outer lease while handing it off to Whisper.
-                        val available = gate.withLock {
-                            if (dir in jobs) tempFailure()
-                            val reservedBytes = leases.keys.sumOf { entry ->
-                                if (entry == dir) 0L else File(entry, "audio").length()
-                            }
-                            maxTransferBytes - reservedBytes
-                        }
-                        if (available <= 0L) tempFailure()
+                        val available = availableFor(dir)
+                        if (available == 0L) throw StreamCopyLimitExceededException()
+                        gate.withLock { activePartial = partial }
                         transfer(row, partial, available, progress ?: { _, _ -> })
                         currentCoroutineContext().ensureActive()
-                        if (!partial.isFile || partial.length() !in 1L..available) tempFailure()
+                        if (!partial.isFile || partial.length() <= 0L) tempFailure()
+                        if (partial.length() > available) throw StreamCopyLimitExceededException()
                         gate.withLock {
                             check(dir !in jobs && partial.renameTo(audio))
                             val now = System.currentTimeMillis()
                             try {
-                                if (audio.length() > minOf(available, limit())) tempFailure()
+                                if (audio.length() > minOf(available, limit())) throw StreamCopyLimitExceededException()
                                 publishMeta(dir, TempMediaMeta(key, row.source.name, now, now,
                                     now + TEMP_MEDIA_TTL_MS, audio.length()))
                             } catch (error: Exception) {
@@ -250,12 +255,19 @@ class TempMediaStore internal constructor(
                         }
                         audio
                     } finally {
-                        partial.delete()
+                        withContext(NonCancellable) {
+                            gate.withLock {
+                                partial.delete()
+                                activePartial = null
+                            }
+                        }
                     }
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: StreamCopyLimitExceededException) {
+            throw UserFacingException(TextRef.Res(R.string.temp_media_over_limit))
         } catch (_: Exception) {
             tempFailure()
         }
@@ -277,11 +289,10 @@ private class TempTransfer(
         val identity = ContentIdentity.resolve(row) ?: tempFailure()
         val work = identity.workKey.substringAfterLast(':')
         if (row.source == TrackSource.YOUTUBE) {
-            youtube.downloadAudio(work, partial) { done, total ->
-                if (done > maxBytes || (total > 0 && total > maxBytes)) throw StreamCopyLimitExceededException()
+            youtube.downloadAudio(work, partial, maxBytes = maxBytes) { done, total ->
                 progress(done, total.takeIf { it > 0 })
             }
-            if (partial.length() > maxBytes) tempFailure()
+            if (partial.length() > maxBytes) throw StreamCopyLimitExceededException()
             return
         }
         var signed: SignedPlayFile? = null
@@ -319,14 +330,10 @@ private class TempTransfer(
                 if (response.code != 200) tempFailure()
                 val body = response.body ?: tempFailure()
                 val size = body.contentLength()
-                if (size > maxBytes) tempFailure()
-                try {
-                    partial.outputStream().use {
-                        copyStreamToFile(body.byteStream(), it, size.takeIf { n -> n >= 0 },
-                            maxBytes = maxBytes, progress = progress)
-                    }
-                } catch (_: StreamCopyLimitExceededException) {
-                    tempFailure()
+                if (size > maxBytes) throw StreamCopyLimitExceededException()
+                partial.outputStream().use {
+                    copyStreamToFile(body.byteStream(), it, size.takeIf { n -> n >= 0 },
+                        maxBytes = maxBytes, progress = progress)
                 }
                 true
             }

@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.youtube
 
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.data.StreamCopyLimitExceededException
 import com.nanahoshi.audioplayer.text.TextRef
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -335,6 +336,34 @@ class YouTubeClientTest {
             assertFalse(event.toString().contains("Cookie"))
             assertFalse(file.exists())
         } finally { file.delete() }
+    }
+
+    @Test fun localCopyLimitIsNotRetriedAndAnExactFitIsAccepted() = runBlocking {
+        val bytes = ByteArray(2048)
+        "ftyp".toByteArray().copyInto(bytes, 4)
+        val audio = YouTubeAudio(YouTubeVideo(id, "fixture"), "https://example.googlevideo.com/v", "audio/mp4", emptyMap())
+        var requests = 0
+        val media = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            requests++
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(206).message("Partial Content").header("Content-Range", "bytes 0-2047/2048")
+                .body(bytes.toResponseBody()).build()
+        }.build()
+        val client = YouTubeClient({ null }, solver, media)
+        val file = File.createTempFile("youtube-limit", ".part")
+        try {
+            val error = runCatching {
+                client.copyAudio(audio, file, maxBytes = 2047) { _, _ -> fail("should stop at response headers") }
+            }.exceptionOrNull()
+            assertTrue(error is StreamCopyLimitExceededException)
+            assertEquals(1, requests)
+            assertFalse(file.exists())
+            client.copyAudio(audio, file, maxBytes = 2048) { _, _ -> }
+            assertEquals(2, requests)
+            assertArrayEquals(bytes, file.readBytes())
+        } finally {
+            file.delete()
+        }
     }
 
     @Test fun boundedChunksAreJoinedWithoutGaps() = runBlocking {

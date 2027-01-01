@@ -14,6 +14,10 @@ data class SubtitlePrepTarget(
     val fileKey: String?,
 )
 
+data class TempMediaCapacity(val sizeBytes: Long?, val availableBytes: Long) {
+    val exceeded: Boolean get() = availableBytes <= 0 || (sizeBytes != null && sizeBytes > availableBytes)
+}
+
 data class SubtitlePrepReadiness(
     val target: SubtitlePrepTarget,
     val audioReady: Boolean,
@@ -30,6 +34,7 @@ data class SubtitlePrepReadiness(
     val blockingReason: String?,
     val partialDownloadSupported: Boolean = true,
     val supportsTempMedia: Boolean = false,
+    val tempCapacity: TempMediaCapacity? = null,
 )
 
 enum class SubtitlePrepOperation { LOCAL_AUDIO, DOWNLOAD_ONLY, IMPORT_AND_DOWNLOAD, TEMP_MEDIA_ONLY }

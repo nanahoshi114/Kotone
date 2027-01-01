@@ -15,6 +15,32 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class AsmrClientTest {
+    @Test fun preflightUsesSingleFileSizeAndOnlyProbesUnknownStreamsWithHead() = runBlocking {
+        val requests = mutableListOf<String>()
+        val http = fakeHttpClient { request ->
+            requests += request.method
+            when (request.url.encodedPath) {
+                "/api/tracks/1" -> textHttpReply("""
+                    [{"type":"folder","size":999999999,"children":[
+                        {"title":"01.wav","size":282723964,"mediaStreamUrl":"https://cdn.test/wav"},
+                        {"title":"01.mp3","size":0,"mediaDownloadUrl":"https://cdn.test/mp3"}
+                    ]}]
+                """.trimIndent())
+                "/mp3" -> textHttpReply("", headers = mapOf("Content-Length" to "1024"))
+                else -> textHttpReply("", code = 405)
+            }
+        }
+        val client = AsmrClient(root = http, mirrors = listOf("https://m1.test"))
+        val files = client.trackTree(1).single().children
+        assertEquals(282723964L, client.streamSize(files.first().streamUrl))
+        assertEquals(listOf("GET"), requests)
+        assertEquals(1024L, client.streamSize(files.last().streamUrl))
+        assertEquals(1024L, client.streamSize(files.last().streamUrl))
+        assertNull(client.streamSize("https://cdn.test/unavailable"))
+        assertNull(client.streamSize("file:///audio"))
+        assertEquals(listOf("GET", "HEAD", "HEAD"), requests)
+    }
+
     @Test
     fun workInfoUsesOnlyIndexedLanguageEditionsAndPreservesWorkNumbers() = runBlocking {
         val http = fakeHttpClient { request ->

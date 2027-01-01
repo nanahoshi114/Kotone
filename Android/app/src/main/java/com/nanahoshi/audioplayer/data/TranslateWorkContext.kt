@@ -175,7 +175,7 @@ internal class WorkContextResolver(
             val row = db.queue().snapshot().singleOrNull {
                 (job.trackId != null && job.trackId > 0 && it.trackId == job.trackId) ||
                     (!job.awaitRemoteUrl.isNullOrBlank() && (it.remoteUrl == job.awaitRemoteUrl ||
-                        it.jaAudioIdentity() == job.awaitRemoteUrl)) ||
+                        it.jaAudioIdentity() == job.awaitRemoteUrl || it.whisperRemoteIdentity() == job.awaitRemoteUrl)) ||
                     (!job.localPath.isNullOrBlank() && it.localUri == job.localPath)
             }
             if (row != null) {
@@ -185,7 +185,8 @@ internal class WorkContextResolver(
                 return@optionalContext formatContext(queuedRoot, workno, row.title.ifBlank { job.title })
             }
         }
-        formatContext(root, workno, trackTitle.ifBlank { job.title })
+        val code = workno ?: ContentIdentity.workCodeForAudioKey(job.awaitRemoteUrl)
+        formatContext(root, code, trackTitle.ifBlank { job.title })
     }
 
     private suspend fun findTrack(trackId: Long?, localUri: String?, remoteUrl: String?): TrackEntity? {
@@ -210,6 +211,9 @@ internal class WorkContextResolver(
     private suspend fun rowWorkno(row: QueuedTrack, vararg otherUrls: String?): String? {
         uriWorkno(row.remoteUrl)?.let { return it }
         for (url in otherUrls) uriWorkno(url)?.let { return it }
+        if (row.source == TrackSource.ASMR || row.source == TrackSource.DLSITE) {
+            prefixedWorkno(row.workSourceId)?.let { return it }
+        }
         prefixedWorkno(row.workno)?.let { return it }
         return when (row.source) {
             TrackSource.JAPANESE_ASMR -> postWorkno(row.workno)

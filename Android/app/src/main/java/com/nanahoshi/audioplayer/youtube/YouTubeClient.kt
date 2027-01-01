@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.youtube
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingError
+import com.nanahoshi.audioplayer.data.StreamCopyLimitExceededException
 import com.nanahoshi.audioplayer.data.TaskReporter
 import com.nanahoshi.audioplayer.data.toHttps
 import com.nanahoshi.audioplayer.data.ProgressPhase
@@ -235,12 +236,18 @@ class YouTubeClient(
         throw YouTubeException(message)
     }
 
-    suspend fun downloadAudio(id: String, partial: File, taskProgress: TaskReporter? = null, onProgress: (Long, Long) -> Unit): YouTubeAudio {
+    suspend fun downloadAudio(
+        id: String,
+        partial: File,
+        taskProgress: TaskReporter? = null,
+        maxBytes: Long = Long.MAX_VALUE,
+        onProgress: (Long, Long) -> Unit,
+    ): YouTubeAudio {
         for (attempt in 0..1) {
             taskProgress?.phase(ProgressPhase.RESOLVING)
             val audio = resolveAudio(id)
             try {
-                copyAudio(audio, partial, taskProgress, onProgress)
+                copyAudio(audio, partial, taskProgress, maxBytes, onProgress)
                 return audio
             } catch (_: MediaRejected) {
                 if (attempt == 1) throw YouTubeException(TextRef.Res(R.string.youtube_error_media_rejected))
@@ -262,6 +269,7 @@ class YouTubeClient(
         audio: YouTubeAudio,
         partial: File,
         taskProgress: TaskReporter? = null,
+        maxBytes: Long = Long.MAX_VALUE,
         onProgress: (Long, Long) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
@@ -298,6 +306,7 @@ class YouTubeClient(
                                 if (range.start != start || range.end > end || (total > 0 && range.total != total)) {
                                     throw YouTubeException(TextRef.Res(R.string.youtube_error_incomplete_data))
                                 }
+                                if (range.total > maxBytes) throw StreamCopyLimitExceededException()
                                 total = range.total
                                 length = range.end - range.start + 1
                                 if (body.contentLength() >= 0 && body.contentLength() != length) {
@@ -305,6 +314,7 @@ class YouTubeClient(
                                 }
                             } else {
                                 // 小文件即使忽略 Range 也可一次完成；大文件不能退回被限速的整段读取。
+                                if (body.contentLength() > maxBytes) throw StreamCopyLimitExceededException()
                                 if (start != 0L || body.contentLength() > chunkSize) {
                                     throw YouTubeException(TextRef.Res(R.string.youtube_error_server_response))
                                 }
@@ -328,6 +338,7 @@ class YouTubeClient(
                                         if (length >= 0 && read != length) throw java.io.EOFException("incomplete media chunk")
                                         break
                                     }
+                                    if (start + read + count > maxBytes) throw StreamCopyLimitExceededException()
                                     output.write(buffer, 0, count)
                                     read += count
                                     transfer?.bytes(count.toLong(), start + read, total.takeIf { it > 0 })
@@ -343,6 +354,8 @@ class YouTubeClient(
                             chunkComplete
                         } catch (cancelled: CancellationException) {
                             throw cancelled
+                        } catch (limit: StreamCopyLimitExceededException) {
+                            throw limit
                         } catch (error: Exception) {
                             currentCoroutineContext().ensureActive()
                             reportedInResponse = true
@@ -358,6 +371,9 @@ class YouTubeClient(
                     attempt = 0
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (limit: StreamCopyLimitExceededException) {
+                    // Local storage policy is not a transient network error.
+                    throw limit
                 } catch (error: Exception) {
                     currentCoroutineContext().ensureActive()
                     if (!reportedInResponse) {
