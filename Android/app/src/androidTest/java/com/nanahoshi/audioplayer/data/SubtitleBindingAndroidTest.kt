@@ -434,6 +434,8 @@ class SubtitleBindingAndroidTest {
             val generatedBefore = generated.readText()
             val starts = Channel<Long>(Channel.UNLIMITED)
             val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
+            credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "fixture-token")
+            assertTrue(credentials.hasTranslate())
             val translator = TranslateCenter(context, db, credentials, subtitles, requests, completedRecovery())
             try {
                 bindings.bindLibraryFile(track.id, first)

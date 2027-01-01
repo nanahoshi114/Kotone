@@ -333,6 +333,80 @@ class WhisperCenterAndroidTest {
         }
     }
 
+    @Test fun geminiDirectBilingualPublishesOnceAndCleansUpWithoutTranslationCredentials() = runBlocking {
+        val model = GEMINI_DEFAULT_MODEL
+        val key = "fixture-gemini"
+        val calls = mutableListOf<String>()
+        var name = ""
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            fun payload() = checkNotNull(parseJsonObjectOrNull(
+                okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8(),
+            ))
+            val call = "${request.method} $path"
+            calls += call
+            assertTrue(request.url.queryParameter("key") == null)
+            if (path != "/fixture-upload") assertTrue(request.header("x-goog-api-key") == key)
+            val body = when (call) {
+                "POST /upload/v1beta/files" -> {
+                    name = checkNotNull(payload().jsonObject("file")?.jsonString("name"))
+                    response.header("X-Goog-Upload-URL", "$GEMINI_API_BASE/fixture-upload")
+                    "{}"
+                }
+                "POST /fixture-upload" -> {
+                    assertTrue(request.header("x-goog-api-key") == null)
+                    assertTrue(request.body!!.contentLength() > 0)
+                    """{"file":{"name":"$name","uri":"$GEMINI_API_BASE/v1beta/$name","state":"ACTIVE"}}"""
+                }
+                "POST /v1beta/models/$model:streamGenerateContent" -> {
+                    val schema = payload().jsonObject("generationConfig")?.jsonObject("responseSchema")
+                    val fields = schema?.jsonObject("properties")?.jsonObject("cues")?.jsonObject("items")
+                    assertEquals(listOf("start", "end", "japanese", "chinese"), fields?.jsonStrings("required"))
+                    val text = JsonPrimitive("""{"cues":[{"start":"0.1","end":"0.8","japanese":"はい","chinese":"好"}]}""")
+                    """data: {"candidates":[{"content":{"parts":[{"text":$text}]},"finishReason":"STOP"}]}""" + "\n\n"
+                }
+                "DELETE /v1beta/$name" -> "{}"
+                else -> error("Unexpected Gemini fixture request")
+            }
+            response.body(body.toResponseBody()).build()
+        }.build()
+        Fixture(http).use { fixture ->
+            val store = fixture.credentials
+            store.catalog.publish(ModelService.GOOGLE.scope(key),
+                ModelDirectory(listOf(CatalogModel(model, AudioProtocol.GEMINI, false))))
+            store.saveWhisper("", key, WHISPER_MODEL_GEMINI, model)
+            store.saveWhisperGeminiBilingual(true)
+            assertFalse(store.hasTranslate())
+            val file = File(fixture.app.filesDir, "gemini.wav")
+            RandomAccessFile(file, "rw").use {
+                writeWavHeader(it, 32_000)
+                it.write(ByteArray(32_000) { i -> (i % 251).toByte() })
+            }
+            val task = WhisperJobEntity(
+                title = "test", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.QUEUED, progress = 0f, error = null,
+                awaitRemoteUrl = null, model = WHISPER_MODEL_GEMINI, endpoint = geminiWhisperEndpoint(model),
+                skipTranslate = false,
+            )
+            val id = fixture.db.whisper().insert(task)
+            withContext(Dispatchers.IO) {
+                fixture.whisper.jobRunner.runWork(WhisperCenter.SubtitleWork(task.copy(id = id), false))
+            }
+            assertEquals(listOf("POST /upload/v1beta/files", "POST /fixture-upload",
+                "POST /v1beta/models/$model:streamGenerateContent", "DELETE /v1beta/$name"), calls)
+            val done = checkNotNull(fixture.db.whisper().get(id))
+            assertEquals(DownloadStatus.DONE, done.status)
+            assertEquals(TranslateMark.DONE, done.translateStatus)
+            val document = checkNotNull(parseGeneratedSubtitles(fixture.subtitles.generatedFile(task.fingerprint).readText()))
+            assertEquals("はい", document.cues.single().text)
+            assertEquals("好", document.revisedCues?.single()?.translation)
+            assertEquals(task.endpoint, document.origin?.endpoint)
+            assertTrue(file.exists())
+        }
+    }
+
     @Test fun omniDirectBilingualPublishesOnceWithoutATranslationKey() = runBlocking {
         val paths = mutableListOf<String>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->

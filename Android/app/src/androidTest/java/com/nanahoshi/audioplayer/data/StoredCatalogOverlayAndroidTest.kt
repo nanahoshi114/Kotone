@@ -404,22 +404,29 @@ class StoredCatalogOverlayAndroidTest {
         }
     }
 
-    @Test fun standaloneTranslationAndPolishRegisterBeforeServiceRuns() = runBlocking {
-        val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
-            "subtitle-registration-${UUID.randomUUID()}").apply { mkdirs() }
-        val context = testContext(root)
-        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        var translatorToClose: TranslateCenter? = null
+    private fun withConfiguredTranslation(test: suspend (Context, AppDatabase, CredentialStore) -> Unit) = runBlocking {
+        withIsolatedApp { context ->
+            val db = context.inMemoryDatabase()
+            try {
+                val credentials = CredentialStore(context)
+                credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "fixture-token")
+                assertTrue(credentials.hasTranslate())
+                test(context, db, credentials)
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    @Test fun standaloneTranslationAndPolishRegisterBeforeServiceRuns() = withConfiguredTranslation { context, db, credentials ->
+        val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
+        val starts = Channel<Long>(Channel.UNLIMITED)
+        val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
+        val recovery = kotlinx.coroutines.Job().apply { complete() }
+        val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery)
         try {
-            val credentials = CredentialStore(context)
-            val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
-            val starts = kotlinx.coroutines.channels.Channel<Long>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-            val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
-            val recovery = kotlinx.coroutines.Job().apply { complete() }
-            val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery)
-            translatorToClose = translate
             val row = queueRow(77L)
-            val source = com.nanahoshi.audioplayer.playback.LoadedSubtitles(
+            val source = LoadedSubtitles(
                 cues = listOf(SubtitleCue(0, 1000, "こんにちは")), generatedEmpty = false, generated = true,
                 generatedFingerprint = "abc",
             )
@@ -450,9 +457,7 @@ class StoredCatalogOverlayAndroidTest {
                 }
             }
         } finally {
-            translatorToClose?.close()
-            db.close()
-            root.deleteRecursively()
+            translate.close()
         }
     }
 
@@ -678,20 +683,13 @@ class StoredCatalogOverlayAndroidTest {
         }
     }
 
-    @Test fun submitKeepsTheVisibleNonGeneratedSourceDespiteAStaleWhisperRecord() = runBlocking {
-        val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
-            "subtitle-stale-fingerprint-${UUID.randomUUID()}").apply { mkdirs() }
-        val context = testContext(root)
-        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        var translatorToClose: TranslateCenter? = null
+    @Test fun submitKeepsTheVisibleNonGeneratedSourceDespiteAStaleWhisperRecord() = withConfiguredTranslation { context, db, credentials ->
+        val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
+        val starts = Channel<Long>(Channel.UNLIMITED)
+        val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
+        val recovery = kotlinx.coroutines.Job().apply { complete() }
+        val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery)
         try {
-            val credentials = CredentialStore(context)
-            val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
-            val starts = kotlinx.coroutines.channels.Channel<Long>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-            val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
-            val recovery = kotlinx.coroutines.Job().apply { complete() }
-            val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery)
-            translatorToClose = translate
             // DONE 听写记录存在但生成文件缺失：翻译目标应以用户当前看到的非生成字幕为准。
             db.whisper().insert(WhisperJobEntity(
                 title = "song", fingerprint = "stale", trackId = 77L, localPath = null, remoteJobId = null,
@@ -710,12 +708,8 @@ class StoredCatalogOverlayAndroidTest {
                 db.translations().observe().first { rows -> rows.any { it.id == job.id && it.status == DownloadStatus.FAILED } }
             }
         } finally {
-            translatorToClose?.close()
-            db.close()
-            root.deleteRecursively()
+            translate.close()
         }
-        // JUnit4 要求测试方法返回 void：表达式体不能把 withTimeout 的查询结果暴露为返回值。
-        Unit
     }
 
     @Test fun largeStagedPublicationsRecoverThroughChunksAndFileMarkers() = runBlocking {
@@ -820,20 +814,13 @@ class StoredCatalogOverlayAndroidTest {
         }
     }
 
-    @Test fun singleLanguageDeleteSupportsChineseOriginalAndBusyGuards() = runBlocking {
-        val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
-            "single-lang-delete-${UUID.randomUUID()}").apply { mkdirs() }
-        val context = testContext(root)
-        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        var translatorToClose: TranslateCenter? = null
+    @Test fun singleLanguageDeleteSupportsChineseOriginalAndBusyGuards() = withConfiguredTranslation { context, db, credentials ->
+        val root = context.filesDir
+        val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
+        val requests = SubtitleTaskRequests { false }
+        val recovery = kotlinx.coroutines.Job().apply { complete() }
+        val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery)
         try {
-            val credentials = CredentialStore(context)
-            credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "sk-test")
-            val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
-            val requests = SubtitleTaskRequests { false }
-            val recovery = kotlinx.coroutines.Job().apply { complete() }
-            val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery)
-            translatorToClose = translate
             val catalog = StoredCatalog(context, db, subtitles)
 
             val audio = File(root, "asmr/RJ001/track.mp3").apply { parentFile?.mkdirs(); writeText("audio") }
@@ -920,10 +907,7 @@ class StoredCatalogOverlayAndroidTest {
             assertNull(db.translations().get(activeOverlayJob))
             assertEquals(SubtitleLanguageDeleteResult.NOT_APPLICABLE, subtitles.deleteTranslationOverlayByName("../escape.json"))
         } finally {
-            translatorToClose?.close()
-            db.close()
-            root.deleteRecursively()
+            translate.close()
         }
-        Unit
     }
 }
