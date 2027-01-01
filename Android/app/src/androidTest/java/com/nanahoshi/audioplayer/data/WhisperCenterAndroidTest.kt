@@ -1,9 +1,18 @@
 package com.nanahoshi.audioplayer.data
 
 import android.Manifest
+import com.nanahoshi.audioplayer.data.db.TranslateMark
+import com.nanahoshi.audioplayer.playback.parseGeneratedSubtitles
+import java.io.RandomAccessFile
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,7 +20,11 @@ import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.db.AppDatabase
+import com.nanahoshi.audioplayer.data.db.DownloadEntity
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
+import com.nanahoshi.audioplayer.data.db.FolderEntity
+import com.nanahoshi.audioplayer.data.db.QueueItemEntity
+import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleKind
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
@@ -45,6 +58,332 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class WhisperCenterAndroidTest {
+    @Test fun qwenHighRateWavBoundariesTailAndRepeatability() = runBlocking {
+        withIsolatedApp { app ->
+            val chunker = GeminiAudioChunker(app)
+            val limits = QwenChunkLimits.forModel(QWEN_CONTEXT_ASR, false)
+            val file = File(app.filesDir, "stereo-48k.wav")
+            val second = ByteArray(48_000 * 4) { (it % 251).toByte() }
+            val dir = chunker.newWorkDir()
+            assertTrue(dir.mkdirs())
+            suspend fun split(seconds: Int): List<String> {
+                val hashes = mutableListOf<String>()
+                var lastEnd = 0L
+                val count = chunker.qwenStream(file, dir, limits) { chunk ->
+                    try {
+                        val duration = chunk.endMs - chunk.startMs
+                        assertEquals("wav", chunk.file.extension)
+                        assertEquals(hashes.size, chunk.index)
+                        assertTrue(chunk.startMs <= lastEnd && chunk.endMs > lastEnd)
+                        assertTrue(chunk.file.length() <= 44 + (duration + 1) * 32)
+                        val body = qwenRequestBody(chunk, limits.maxMs) {
+                            qwenPayload(QWEN_CONTEXT_ASR, it, duration, false, null, emptyList())
+                        }
+                        assertTrue(body.contentLength() in 1L..10_000_000L)
+                        hashes += sha256Hex(chunk.file)
+                        lastEnd = chunk.endMs
+                    } finally {
+                        chunk.file.delete()
+                    }
+                }
+                assertEquals(if (seconds == 218) 1 else 2, count)
+                assertTrue(kotlin.math.abs(lastEnd - seconds * 1000L) <= 2L)
+                assertTrue(dir.listFiles()?.isEmpty() == true)
+                return hashes
+            }
+            for (seconds in listOf(218, 299, 300, 301)) {
+                RandomAccessFile(file, "rw").use {
+                    writeWavHeader(it, second.size.toLong() * seconds, sampleRate = 48_000, channels = 2)
+                    repeat(seconds) { _ -> it.write(second) }
+                }
+                val first = split(seconds)
+                if (seconds == 301) assertEquals(first, split(seconds))
+            }
+        }
+    }
+
+    private fun Fixture.configureQwen(route: QwenRoute) {
+        credentials.catalog.publish(ModelService.BEIJING.scope("fixture"),
+            ModelDirectory(listOf(CatalogModel(route.model, route.protocol, false))))
+        credentials.saveWhisper(route.base, "fixture", WHISPER_MODEL_QWEN, route.model)
+    }
+
+    @Test fun fileRetryOnlyResubmitsAfterConfirmedFailure() = runBlocking {
+        for (terminal in listOf(true, false)) {
+            val paths = mutableListOf<String>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val path = chain.request().url.encodedPath
+                paths += path
+                val body = when (path) {
+                    "/api/v1/tasks/old" -> if (terminal) """{"output":{"task_status":"FAILED"}}""" else throw java.io.IOException()
+                    "/api/v1/uploads" -> """{"data":{"upload_host":"https://upload.example/upload","upload_dir":"fixture"}}"""
+                    "/upload" -> "{}"
+                    "/api/v1/services/audio/asr/transcription" -> """{"output":{"task_id":"new"}}"""
+                    "/api/v1/tasks/new" -> """{"output":{"task_status":"SUCCEEDED","results":[{"transcription_url":"https://result.example/result"}]}}"""
+                    "/result" -> """{"transcripts":[{"sentences":[{"begin_time":10,"end_time":100,"text":"はい"}]}]}"""
+                    else -> error("unexpected path")
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(body.toResponseBody()).build()
+            }.build()
+            Fixture(http).use { f ->
+                val route = QwenRoute(QWEN_BEIJING, QWEN_FILE_MODEL)
+                f.configureQwen(route)
+                val file = File(f.app.filesDir, "source.wav").apply { writeBytes(ByteArray(2048) { 7 }) }
+                val task = WhisperJobEntity(
+                    title = "test", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                    remoteJobId = "old", remoteSubmittedAt = System.currentTimeMillis(),
+                    status = DownloadStatus.QUEUED, progress = 0f, error = null, awaitRemoteUrl = null,
+                    model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = true,
+                )
+                val dao = f.db.whisper()
+                val id = dao.insert(task)
+                withContext(Dispatchers.IO) {
+                    f.whisper.jobRunner.runWork(WhisperCenter.SubtitleWork(task.copy(id = id), false))
+                }
+                val failed = checkNotNull(dao.get(id))
+                assertEquals(DownloadStatus.FAILED, failed.status)
+                assertEquals(if (terminal) null else "old", failed.remoteJobId)
+                assertEquals(if (terminal) null else task.remoteSubmittedAt, failed.remoteSubmittedAt)
+                assertEquals(listOf("/api/v1/tasks/old"), paths)
+                val log = File(f.app.noBackupFilesDir, QwenFailureLog.PATH)
+                val record = checkNotNull(parseJsonObjectOrNull(log.readLines().single()))
+                assertEquals("POLL", record.jsonString("phase"))
+                assertEquals("FILE", record.jsonString("protocol"))
+                assertEquals(if (terminal) "REMOTE_FAILED" else "CONNECTION", record.jsonString("reason"))
+                assertFalse("chunk" in record || "old" in log.readText() || "fixture" in log.readText())
+                assertNull(withTimeout(15000) { f.runRetry(id) })
+                assertEquals(if (terminal) 1 else 2, log.readLines().size)
+                if (terminal) {
+                    assertEquals(DownloadStatus.DONE, dao.get(id)?.status)
+                    assertEquals(listOf("/api/v1/tasks/old", "/api/v1/uploads", "/upload",
+                        "/api/v1/services/audio/asr/transcription", "/api/v1/tasks/new", "/result"), paths)
+                } else {
+                    assertEquals(listOf("/api/v1/tasks/old", "/api/v1/tasks/old"), paths)
+                }
+            }
+        }
+    }
+
+    @Test fun incompatibleMonoRequestPreservesBilingualCheckpointAndOriginalRetry() = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor { error("saved audio must not be uploaded again") }.build()
+        Fixture(http).use { f ->
+            val route = QwenRoute(QWEN_BEIJING, "qwen3.8-omni-flash")
+            f.configureQwen(route)
+            val file = File(f.app.filesDir, "source.wav")
+            RandomAccessFile(file, "rw").use {
+                writeWavHeader(it, 32_000)
+                it.write(ByteArray(32_000) { i -> (i % 251).toByte() })
+            }
+            val row = storedQueueRow(null, file.path, null)
+            val task = WhisperJobEntity(
+                title = "original", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.FAILED, progress = 0.8f, error = "interrupted",
+                awaitRemoteUrl = null, model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = false,
+            )
+            val dao = f.db.whisper()
+            val id = dao.insert(task)
+            val identity = QwenRunIdentity(task.fingerprint, route.endpoint, true, QwenChunkLimits.forModel(route.model, true), 1)
+            val store = f.whisper.qwenProgress
+            val session = QwenChunkSession.open(store, id, identity) { null }
+            val chunker = GeminiAudioChunker(f.app)
+            val dir = chunker.newWorkDir().apply { mkdirs() }
+            chunker.qwenStream(file, dir, identity.limits) { chunk ->
+                session.accept(chunk) { _, _ -> listOf(GeminiCueItem(100, 800, "はい", "好")) }
+                chunk.file.delete()
+            }
+            val saved = checkNotNull(store.read(id, identity))
+            assertEquals(1, saved.completed.size)
+            val auth = WhisperExecutionAuthorization(
+                checkNotNull(row.executionContentKey()), WHISPER_MODEL_QWEN, route.endpoint, route.model, true,
+            )
+            val result = withTimeout(15000) {
+                val start = async { f.whisper.startIfLocal(row, false, WHISPER_MODEL_QWEN, authorization = auth) }
+                val request = checkNotNull(f.requests.take(f.starts.receive()))
+                request.launchIn(this).start()
+                start.await().also { request.result.join() }
+            }
+            assertTrue(result is WhisperStart.BackgroundUnavailable)
+            assertEquals(task.copy(id = id), dao.get(id))
+            assertEquals(saved, store.read(id, identity))
+            f.credentials.saveQwenOmniEffort(route.model, "low")
+            assertNotNull(withTimeout(15000) { f.runRetry(id) })
+            assertEquals(task.copy(id = id), dao.get(id))
+            assertEquals(saved, store.read(id, identity))
+            f.credentials.saveQwenOmniEffort(route.model, "xhigh")
+            assertNull(withTimeout(15000) { f.runRetry(id) })
+            assertEquals(DownloadStatus.DONE, dao.get(id)?.status)
+            assertEquals(TranslateMark.DONE, dao.get(id)?.translateStatus)
+            assertFalse(store.exists(id))
+        }
+    }
+
+    @Test fun omniSecondChunkFailurePersistsWithoutChangingCheckpointOrRetry() = runBlocking {
+        var calls = 0
+        var secondDuration = 0L
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            val end = if (calls == 2) formatGeminiTimestampMs(secondDuration + 1) else "00:00.800"
+            val text = JsonPrimitive("""{"cues":[{"start":"00:00.100","end":"$end","japanese":"PRIVATE_JA","chinese":"PRIVATE_ZH"}]}""")
+            val response = """data: {"choices":[{"delta":{"reasoning_content":"PRIVATE_THOUGHT","content":$text},"finish_reason":"stop"}]}""" +
+                "\n\ndata: [DONE]\n\n"
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Content-Type", "text/event-stream")
+                .body(response.toResponseBody()).build()
+        }.build()
+        Fixture(http).use { f ->
+            val route = QwenRoute(QWEN_BEIJING, "qwen3.8-omni-flash")
+            f.configureQwen(route)
+            f.credentials.saveQwenOmniEffort(route.model, "low")
+            val file = File(f.app.filesDir, "PRIVATE.wav")
+            RandomAccessFile(file, "rw").use {
+                val second = ByteArray(32_000) { i -> (i % 251).toByte() }
+                writeWavHeader(it, second.size * 180L)
+                repeat(180) { _ -> it.write(second) }
+            }
+            val task = WhisperJobEntity(
+                title = "PRIVATE_TITLE", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.QUEUED, progress = 0f, error = null,
+                awaitRemoteUrl = null, model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = false,
+            )
+            val identity = f.whisper.qwenRunIdentity(route, task.fingerprint, false)
+            val chunker = GeminiAudioChunker(f.app)
+            val dir = chunker.newWorkDir().apply { mkdirs() }
+            var secondStart = 0L
+            val dao = f.db.whisper()
+            val id = dao.insert(task)
+            withContext(Dispatchers.IO) {
+                val count = chunker.qwenStream(file, dir, identity.limits) { chunk ->
+                    if (chunk.index == 1) {
+                        secondStart = chunk.startMs
+                        secondDuration = chunk.endMs - chunk.startMs
+                    }
+                    chunk.file.delete()
+                }
+                assertEquals(2, count)
+                f.whisper.jobRunner.runWork(WhisperCenter.SubtitleWork(task.copy(id = id), false))
+            }
+            assertEquals(2, calls)
+            val failed = checkNotNull(dao.get(id))
+            assertEquals(DownloadStatus.FAILED, failed.status)
+            assertEquals(f.app.getString(R.string.qwen_chunk_invalid), failed.error)
+            assertEquals(1, f.whisper.qwenProgress.read(id, identity)!!.completed.size)
+            assertFalse(f.subtitles.generatedFile(task.fingerprint).exists())
+            val log = File(f.app.noBackupFilesDir, QwenFailureLog.PATH)
+            val line = log.readLines().single()
+            assertFalse(listOf("PRIVATE", "fixture", task.fingerprint, file.path, "https:", "base64").any { it in line })
+            val record = checkNotNull(parseJsonObjectOrNull(line))
+            assertEquals(id, record.jsonLong("jobId"))
+            assertEquals(2, record.jsonInt("chunk"))
+            assertEquals(1, record.jsonInt("completed"))
+            assertEquals(secondStart, record.jsonLong("startMs"))
+            assertEquals(secondDuration, record.jsonLong("durationMs"))
+            assertEquals("VALIDATE", record.jsonString("phase"))
+            assertEquals("END_AFTER_CHUNK", record.jsonString("reason"))
+            assertEquals("low", record.jsonString("effort"))
+            assertEquals(1L, record.jsonLong("overByMs"))
+            assertEquals("STOP", record.jsonString("finish"))
+            assertEquals(200, record.jsonInt("http"))
+            assertEquals(true, record.jsonBool("stream"))
+            assertNull(withTimeout(30_000) { f.runRetry(id) })
+            assertEquals(3, calls) // Only the failed chunk is retried.
+            assertEquals(DownloadStatus.DONE, dao.get(id)?.status)
+            assertFalse(f.whisper.qwenProgress.exists(id))
+            assertEquals(line, log.readLines().single())
+        }
+    }
+
+    @Test fun shortAsrIncompleteSentenceAndUnwritableLogLeaveTheSameFailure() = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = """{"sentence":{"begin_time":10,"text":"PRIVATE_PENDING","sentence_end":false}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        for (blocked in listOf(false, true)) Fixture(http).use { f ->
+            val route = QwenRoute(QWEN_BEIJING, QWEN_CONTEXT_ASR)
+            f.configureQwen(route)
+            val log = File(f.app.noBackupFilesDir, QwenFailureLog.PATH)
+            if (blocked) assertTrue(log.mkdirs())
+            val file = File(f.app.filesDir, "PRIVATE.wav").also(::writeSample)
+            val task = WhisperJobEntity(
+                title = "PRIVATE_TITLE", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.QUEUED, progress = 0f, error = null,
+                awaitRemoteUrl = null, model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = true,
+            )
+            val id = f.db.whisper().insert(task)
+            withContext(Dispatchers.IO) {
+                f.whisper.jobRunner.runWork(WhisperCenter.SubtitleWork(task.copy(id = id), false))
+            }
+            val failed = checkNotNull(f.db.whisper().get(id))
+            assertEquals(DownloadStatus.FAILED, failed.status)
+            assertEquals(f.app.getString(R.string.qwen_chunk_invalid), failed.error)
+            val identity = f.whisper.qwenRunIdentity(route, task.fingerprint, true)
+            assertTrue(f.whisper.qwenProgress.read(id, identity)!!.completed.isEmpty())
+            if (blocked) {
+                assertTrue(log.isDirectory)
+            } else {
+                val line = log.readLines().single()
+                assertFalse("PRIVATE" in line || "fixture" in line)
+                val record = checkNotNull(parseJsonObjectOrNull(line))
+                assertEquals("SHORT", record.jsonString("protocol"))
+                assertEquals("ASR_UNFINISHED", record.jsonString("reason"))
+                assertEquals(1, record.jsonInt("chunk"))
+                assertEquals(0, record.jsonInt("completed"))
+            }
+        }
+    }
+
+    @Test fun omniDirectBilingualPublishesOnceWithoutATranslationKey() = runBlocking {
+        val paths = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            paths += chain.request().url.encodedPath
+            val payload = okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val json = checkNotNull(parseJsonObjectOrNull(payload))
+            assertEquals(true, json.jsonBool("enable_thinking"))
+            assertEquals("medium", json.jsonString("reasoning_effort"))
+            assertFalse("thinking_budget" in json)
+            val result = JsonPrimitive("""{"cues":[{"start":"00:00.100","end":"00:00.800","japanese":"はい","chinese":"好"}]}""")
+            val body = """{"choices":[{"message":{"content":$result},"finish_reason":"stop"}]}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        Fixture(http).use { fixture ->
+            val key = "fixture"
+            val route = QwenRoute(QWEN_BEIJING, "qwen3.8-omni-flash")
+            fixture.credentials.catalog.publish(ModelService.BEIJING.scope(key),
+                ModelDirectory(listOf(CatalogModel(route.model, AudioProtocol.OMNI, false))))
+            fixture.credentials.saveWhisper(route.base, key, WHISPER_MODEL_QWEN, route.model)
+            fixture.credentials.saveQwenOmniEffort(route.model, "medium")
+            fixture.credentials.saveTranslateAutoPolish(true)
+            assertFalse(fixture.credentials.hasTranslate())
+            val file = File(fixture.app.filesDir, "synthetic.wav")
+            RandomAccessFile(file, "rw").use {
+                writeWavHeader(it, 32_000)
+                it.write(ByteArray(32_000) { i -> (i % 251).toByte() })
+            }
+            val task = WhisperJobEntity(
+                title = "test", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.QUEUED, progress = 0f, error = null,
+                awaitRemoteUrl = null, model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = false,
+            )
+            val id = fixture.db.whisper().insert(task)
+            withContext(Dispatchers.IO) {
+                fixture.whisper.jobRunner.runWork(WhisperCenter.SubtitleWork(task.copy(id = id), false))
+            }
+            val done = checkNotNull(fixture.db.whisper().get(id))
+            assertEquals(DownloadStatus.DONE, done.status)
+            assertEquals(TranslateMark.DONE, done.translateStatus)
+            val document = checkNotNull(parseGeneratedSubtitles(fixture.subtitles.generatedFile(task.fingerprint).readText()))
+            assertEquals("はい", document.cues.single().text)
+            assertEquals("好", document.revisedCues?.single()?.translation)
+            assertEquals(route.endpoint, document.origin?.endpoint)
+            assertFalse(fixture.whisper.qwenProgress.exists(id))
+            assertFalse(File(fixture.app.noBackupFilesDir, QwenFailureLog.PATH).exists())
+            assertEquals(listOf("/compatible-mode/v1/chat/completions"), paths)
+            assertTrue(file.exists())
+        }
+    }
+
     @Test
     @SdkSuppress(minSdkVersion = 37)
     fun queuedAndResumedQwen3JobsFailWhenLocalNetworkPermissionIsMissing() = runBlocking {
@@ -329,6 +668,22 @@ class WhisperCenterAndroidTest {
         }
     }
 
+    @Test fun retryNeverGuessesAnUnspecifiedEngine() = runBlocking {
+        Fixture().use { fixture ->
+            val file = File(fixture.app.filesDir, "unspecified.bin").apply { writeText("original") }
+            val task = WhisperJobEntity(
+                title = "voice", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.FAILED, progress = 0f, error = "failed",
+                awaitRemoteUrl = null, skipTranslate = true, model = null,
+            )
+            val dao = fixture.db.whisper()
+            val id = dao.insert(task)
+            file.writeText("replaced")
+            assertNotNull(withTimeout(15000) { fixture.runRetry(id) })
+            assertEquals(task.copy(id = id), dao.get(id))
+        }
+    }
+
     @Test
     fun retryRehashesAReplacedLocalAudioFile() = runBlocking {
         Fixture().use { fixture ->
@@ -339,7 +694,7 @@ class WhisperCenterAndroidTest {
                     WhisperJobEntity(
                         title = "voice", fingerprint = oldHash, trackId = null, localPath = audio.absolutePath,
                         remoteJobId = null, status = DownloadStatus.FAILED, progress = 0f, error = "failed",
-                        awaitRemoteUrl = null, skipTranslate = true,
+                        awaitRemoteUrl = null, skipTranslate = true, model = WHISPER_MODEL_QWEN3,
                     ),
                 )
                 audio.writeText("new bytes after replacement")
@@ -539,7 +894,255 @@ class WhisperCenterAndroidTest {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    private inner class Fixture : AutoCloseable {
+    private fun writeSample(file: File) {
+        RandomAccessFile(file, "rw").use {
+            writeWavHeader(it, 32_000)
+            it.write(ByteArray(32_000) { i -> (i % 251).toByte() })
+        }
+    }
+
+    private suspend fun Fixture.libraryAudio(file: File): QueuedTrack {
+        whisper.downloads.awaitStartup()
+        val root = db.folders().insert(FolderEntity(name = "work", position = 0,
+            asmrWorkId = 42L, asmrSourceId = "RJ01234567"))
+        val track = db.tracks().insert(TrackEntity(
+            source = TrackSource.ASMR, title = "track", artist = null, durationMs = 1000L,
+            coverUri = null, localUri = file.path, bvid = null, cid = null, page = null, addedAt = 1L,
+            folderId = root, asmrWorkId = 42L, fileHash = "asmr:sample",
+        ))
+        db.queue().insert(QueueItemEntity(position = 0, trackId = track, workno = "42", fileKey = "sample"))
+        return db.queue().snapshot().single()
+    }
+
+    // Drive the real foreground preparation and subtitle queues. Only audio delivery is controlled.
+    private suspend fun Fixture.withDownload(
+        prepare: suspend () -> Unit,
+        deliver: suspend (DownloadEntity) -> Unit,
+    ) = withTimeout(15_000) {
+        val preparing = async { prepare() }
+        val audio = checkNotNull(whisper.downloads.requests.take(audioStarts.receive()))
+        audio.launchIn(this).start()
+        val request = checkNotNull(requests.take(starts.receive()))
+        request.launchIn(this).start()
+        preparing.await()
+        val waiting = db.whisper().waitingForFile().single()
+        db.withTransaction {
+            deliver(checkNotNull(db.downloads().get(checkNotNull(waiting.awaitDownloadId))))
+        }
+        whisper.kick.trySend(Unit)
+        request.result.await()
+        Unit
+    }
+
+    @Test fun ordinaryRedownloadResumesTheOriginalFileTask() = runBlocking {
+        val paths = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath
+            paths += path
+            if (paths.size == 1) throw java.io.IOException("offline")
+            val body = when (path) {
+                "/api/v1/tasks/old" -> """{"output":{"task_status":"SUCCEEDED","results":[{"transcription_url":"https://result.example/result"}]}}"""
+                "/result" -> """{"transcripts":[{"sentences":[{"begin_time":10,"end_time":100,"text":"はい"}]}]}"""
+                else -> throw java.io.IOException("unexpected upload")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        Fixture(http, driveDownloads = true).use { f ->
+            val route = QwenRoute(QWEN_BEIJING, QWEN_FILE_MODEL)
+            f.configureQwen(route)
+            val file = File(f.app.filesDir, "track.wav").also(::writeSample)
+            val row = f.libraryAudio(file)
+            val task = WhisperJobEntity(
+                title = row.title, fingerprint = sha256Hex(file), trackId = row.trackId, localPath = file.path,
+                remoteJobId = "old", remoteSubmittedAt = System.currentTimeMillis() - 5000,
+                status = DownloadStatus.QUEUED, progress = 0f, error = null, awaitRemoteUrl = row.whisperRemoteIdentity(),
+                model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = true,
+            )
+            val dao = f.db.whisper()
+            val id = dao.insert(task)
+            withContext(Dispatchers.IO) {
+                f.whisper.jobRunner.runWork(WhisperCenter.SubtitleWork(task.copy(id = id), false))
+            }
+            assertEquals(DownloadStatus.FAILED, dao.get(id)?.status)
+            f.whisper.downloads.deleteDownloaded(listOf(row.toTrack()), deleteSubtitles = false)
+            assertFalse(file.exists())
+            assertEquals("old", dao.get(id)?.remoteJobId)
+            val noFile = f.db.queue().snapshot().single()
+            val auth = WhisperExecutionAuthorization(checkNotNull(noFile.executionContentKey()),
+                WHISPER_MODEL_QWEN, route.endpoint, route.model, true)
+            f.withDownload({
+                assertEquals(WhisperStart.Started, f.whisper.startAfterDownload(noFile, false,
+                    WHISPER_MODEL_QWEN, DlsiteDownloadMode.PARTIAL, authorization = auth))
+            }) { download ->
+                val copy = File(f.app.filesDir, "restored.wav").also(::writeSample)
+                f.whisper.downloads.targetResolver.finishTrackDownload(download, copy)
+            }
+            val jobs = dao.observe().first()
+            assertEquals(jobs.map { it.status }.toString(),
+                listOf("/api/v1/tasks/old", "/api/v1/tasks/old", "/result"), paths)
+            val finished = jobs.single()
+            assertEquals(id, finished.id)
+            assertEquals("old", finished.remoteJobId)
+            assertEquals(File(f.app.filesDir, "restored.wav").path, finished.localPath)
+            assertEquals(DownloadStatus.DONE, finished.status)
+            assertEquals(task.remoteSubmittedAt, finished.remoteSubmittedAt)
+            assertEquals(task.fingerprint, finished.fingerprint)
+        }
+    }
+
+    @Test fun downloadHandoffRejectsConflictsAndRespectsExplicitRegeneration() = runBlocking {
+        Fixture().use { f ->
+            val file = File(f.app.filesDir, "track.wav").also(::writeSample)
+            val row = f.libraryAudio(file)
+            val fingerprint = sha256Hex(file)
+            val route = QwenRoute(QWEN_BEIJING, QWEN_FILE_MODEL)
+            val dao = f.db.whisper()
+            val download = f.db.downloads().insert(DownloadEntity(
+                trackId = checkNotNull(row.trackId), title = row.title, bytesDone = file.length(),
+                bytesTotal = file.length(), status = DownloadStatus.DONE, localPath = file.path, error = null,
+            ))
+            val original = WhisperJobEntity(
+                title = row.title, fingerprint = fingerprint, trackId = row.trackId, localPath = null,
+                remoteJobId = "old", remoteSubmittedAt = System.currentTimeMillis() - 5000,
+                status = DownloadStatus.FAILED, progress = 0f, error = "offline", awaitRemoteUrl = row.whisperRemoteIdentity(),
+                model = WHISPER_MODEL_QWEN, endpoint = route.endpoint, skipTranslate = true,
+            )
+            val old = dao.insert(original)
+            val waiting = original.copy(fingerprint = "", remoteJobId = null, remoteSubmittedAt = null,
+                status = DownloadStatus.QUEUED, error = null, awaitDownloadId = download)
+
+            suspend fun adopt(job: WhisperJobEntity): WhisperJobEntity {
+                val id = dao.insert(job)
+                f.whisper.matcher.adoptFinishedDownloads()
+                assertEquals(original.copy(id = old), dao.get(old))
+                return checkNotNull(dao.get(id))
+            }
+            for (other in listOf(
+                waiting.copy(forceRegenerate = true),
+                waiting.copy(endpoint = QwenRoute(QWEN_WHISPER_BASE, QWEN_FILE_MODEL).endpoint),
+                waiting.copy(awaitRemoteUrl = "asmr:RJ00000001:key:sample"),
+            )) {
+                val queued = adopt(other)
+                assertEquals(DownloadStatus.QUEUED, queued.status)
+                assertEquals(fingerprint, queued.fingerprint)
+                assertNull(queued.remoteJobId)
+                dao.failWaiting(queued.id, "test completed")
+            }
+            val mismatched = adopt(waiting.copy(skipTranslate = false))
+            assertEquals(DownloadStatus.FAILED, mismatched.status)
+            assertEquals(f.app.getString(R.string.qwen_resume_mismatch), mismatched.error)
+            file.appendBytes(byteArrayOf(1))
+            val changed = adopt(waiting)
+            assertEquals(sha256Hex(file), changed.fingerprint)
+            assertNull(changed.remoteJobId)
+        }
+    }
+
+    @Test fun interruptedRedownloadKeepsBilingualCheckpointRetryable() = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor { error("checkpoint must not be uploaded") }.build()
+        Fixture(http, driveDownloads = true).use { f ->
+            val route = QwenRoute(QWEN_BEIJING, "qwen3.8-omni-flash")
+            f.configureQwen(route)
+            val file = File(f.app.filesDir, "track.wav").also(::writeSample)
+            val row = f.libraryAudio(file)
+            val task = WhisperJobEntity(
+                title = row.title, fingerprint = sha256Hex(file), trackId = row.trackId, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.FAILED, progress = .6f, error = "interrupted",
+                awaitRemoteUrl = row.whisperRemoteIdentity(), model = WHISPER_MODEL_QWEN,
+                endpoint = route.endpoint, skipTranslate = false,
+            )
+            val dao = f.db.whisper()
+            val id = dao.insert(task)
+            val identity = f.whisper.qwenRunIdentity(route, task.fingerprint, false)
+            val store = f.whisper.qwenProgress
+            val session = QwenChunkSession.open(store, id, identity) { null }
+            val chunker = GeminiAudioChunker(f.app)
+            val dir = chunker.newWorkDir().apply { mkdirs() }
+            chunker.qwenStream(file, dir, identity.limits) { chunk ->
+                session.accept(chunk) { _, _ -> listOf(GeminiCueItem(100, 800, "はい", "好")) }
+                chunk.file.delete()
+            }
+            val saved = checkNotNull(store.read(id, identity))
+            f.whisper.downloads.deleteDownloaded(listOf(row.toTrack()), deleteSubtitles = false)
+            assertFalse(file.exists())
+            suspend fun retry() {
+                assertNull(f.whisper.retry(id, DlsiteDownloadMode.PARTIAL))
+            }
+            f.withDownload(::retry) { download ->
+                assertEquals(1, f.db.downloads().stopActive(download.id, "stopped"))
+            }
+            assertEquals(DownloadStatus.FAILED, dao.get(id)?.status)
+            assertEquals(saved, store.read(id, identity))
+            f.withDownload(::retry) { download ->
+                file.writeText("different audio")
+                f.whisper.downloads.targetResolver.finishTrackDownload(download, file)
+            }
+            assertEquals(DownloadStatus.FAILED, dao.get(id)?.status)
+            assertEquals(f.app.getString(R.string.qwen_resume_mismatch), dao.get(id)?.error)
+            assertEquals(saved, store.read(id, identity))
+            f.whisper.downloads.deleteDownloaded(listOf(row.toTrack()), deleteSubtitles = false)
+            f.withDownload(::retry) { download ->
+                writeSample(file)
+                f.whisper.downloads.targetResolver.finishTrackDownload(download, file)
+            }
+            assertEquals(DownloadStatus.DONE, dao.get(id)?.status)
+            assertEquals(TranslateMark.DONE, dao.get(id)?.translateStatus)
+            assertFalse(store.exists(id))
+        }
+    }
+
+    @Test fun temporaryAsmrIncludesBackgroundByStableIdentity() = runBlocking {
+        val sent = mutableListOf<Boolean>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = when {
+                req.url.encodedPath.endsWith("/generation") -> {
+                    val payload = okio.Buffer().also { req.body!!.writeTo(it) }.readUtf8()
+                    sent += "input_text" in payload && "fixture-intro" in payload && "Tr01" in payload
+                    """{"sentences":[{"begin_time":10,"end_time":100,"text":"はい","sentence_end":true}]}"""
+                }
+                "/RJ01234567.html" in req.url.encodedPath ->
+                    """<html><head><meta name="description" content="fixture-intro"></head></html>"""
+                else -> "[]"
+            }
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        Fixture(http, temporary = true).use { f ->
+            val route = QwenRoute(QWEN_BEIJING, QWEN_CONTEXT_ASR)
+            f.configureQwen(route)
+            f.db.queue().insert(QueueItemEntity(position = 0, source = TrackSource.ASMR.name, title = "Tr01.wav",
+                workSourceId = "RJ01234567", workno = "42", fileKey = "sample", remoteUrl = ASMR_LOOKUP))
+            val row = f.db.queue().snapshot().single()
+            val key = checkNotNull(row.executionContentKey())
+            assertEquals("asmr:RJ01234567:key:sample", key)
+            val auth = WhisperExecutionAuthorization(key, WHISPER_MODEL_QWEN, route.endpoint, route.model, true)
+            withTimeout(15_000) {
+                val result = async { f.whisper.startWithTempMedia(row, false, WHISPER_MODEL_QWEN, authorization = auth) }
+                val request = checkNotNull(f.requests.take(f.starts.receive()))
+                request.launchIn(this).start()
+                assertEquals(WhisperStart.Started, result.await())
+                request.result.await()
+            }
+            val job = f.db.whisper().observe().first().single()
+            assertNull(job.trackId)
+            assertEquals(key, job.awaitRemoteUrl)
+            assertEquals(DownloadStatus.DONE, job.status)
+            assertEquals(listOf(true), sent)
+            // The job may have to recover after the user replaces the playback queue.
+            f.db.queue().clear()
+            val resolver = checkNotNull(f.whisper.workContextResolver)
+            assertTrue(resolver.resolveForWhisperJob(job).orEmpty().contains("fixture-intro"))
+            assertNull(resolver.resolveForWhisperJob(job.copy(awaitRemoteUrl = "asmr:42:key:sample")))
+        }
+    }
+
+    private inner class Fixture(
+        http: OkHttpClient = HttpRoots.shared,
+        driveDownloads: Boolean = false,
+        temporary: Boolean = false,
+    ) : AutoCloseable {
         val base: Context = InstrumentationRegistry.getInstrumentation().targetContext
         private val isolated = com.nanahoshi.audioplayer.IsolatedTestApp.create(base)
         val app: com.nanahoshi.audioplayer.IsolatedTestApp get() = isolated
@@ -553,15 +1156,20 @@ class WhisperCenterAndroidTest {
         val starts = Channel<Long>(Channel.UNLIMITED)
         val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
         private val recovery = Job().apply { complete() }
-        private val translator = TranslateCenter(isolated, db, credentials, subtitles, requests, recovery)
+        private val translator = TranslateCenter(isolated, db, credentials, subtitles, requests, recovery, http = http)
+        val audioStarts = Channel<Long>(Channel.UNLIMITED)
         private val downloads = DownloadCenter(
             isolated, db, asmr, dlsite, bili,
             YouTubeClient({ null }, { _, _, _ -> error("unexpected YouTube request") }),
             LibraryRepository(isolated, db, bili, asmr, dlsite), subtitles,
-            startService = { _, _ -> false },
+            startService = { _, id -> driveDownloads && audioStarts.trySend(id).isSuccess },
         )
         val whisper = WhisperCenter(
-            isolated, db, credentials, downloads, translator, subtitles, emptyMap(), requests, recovery,
+            isolated, db, credentials, downloads, translator, subtitles, emptyMap(), requests, recovery, http = http,
+            workContextResolver = if (temporary) WorkContextResolver(db, DlsiteClient(credentials, http)) else null,
+            tempMedia = if (!temporary) null else TempMediaStore(app.cacheDir, { TEMP_MEDIA_MAX_BYTES }, {}, {}) {
+                _, part, _, _ -> writeSample(part)
+            },
         )
 
         override fun close() {
@@ -570,6 +1178,7 @@ class WhisperCenterAndroidTest {
                     // Stop Room collectors before closing their in-memory database.
                     whisper.scope.coroutineContext[Job]?.cancelAndJoin()
                     starts.close()
+                    audioStarts.close()
                     downloads.close()
                     translator.close()
                     db.close()

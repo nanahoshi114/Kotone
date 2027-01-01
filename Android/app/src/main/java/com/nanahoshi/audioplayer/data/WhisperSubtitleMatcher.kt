@@ -8,6 +8,7 @@ import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.text.TextRef
+import com.nanahoshi.audioplayer.text.UserFacingException
 import com.nanahoshi.audioplayer.text.resolveNoUrl
 import com.nanahoshi.audioplayer.youtube.readyYouTubeAudio
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +103,11 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
     internal suspend fun adoptFinishedDownloads() {
         center.taskLock.withLock {
             for (job in db.whisper().waitingForFile()) {
-                val path = waitingPath(job)
+                // The download can finish between two DAO reads. Decide readiness and
+                // failure from one snapshot; a later status change wakes the queue again.
+                val download = if (job.awaitDownloadId != null) db.downloads().get(job.awaitDownloadId)
+                    else relatedDownload(job)
+                val path = waitingPath(job, download)
                 if (path != null) {
                     val fingerprint = try {
                         center.pipeline.sha256(File(path))
@@ -110,18 +115,22 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
                         db.whisper().failWaiting(job.id, center.appContext.getString(R.string.whisper_download_audio_missing))
                         continue
                     }
-                    db.whisper().attachFile(job.id, fingerprint, path)
-                } else if (downloadGaveUp(job)) {
-                    db.whisper().failWaiting(job.id, downloadError(job) ?: center.appContext.getString(R.string.whisper_download_missing))
+                    try {
+                        center.pipeline.attachDownloadedFile(job, fingerprint, path)
+                    } catch (error: UserFacingException) {
+                        db.whisper().failWaiting(job.id, center.appContext.resolveNoUrl(error.userText, R.string.whisper_prepare_failed))
+                    }
+                } else if (downloadGaveUp(job, download)) {
+                    val error = downloadError(job, download) ?: center.appContext.getString(R.string.whisper_download_missing)
+                    db.whisper().failWaiting(job.id, error)
                 }
             }
         }
     }
 
-    private suspend fun waitingPath(job: WhisperJobEntity): String? {
-        job.awaitDownloadId?.let { id ->
-            val download = db.downloads().get(id) ?: return null
-            if (download.status != DownloadStatus.DONE) return null
+    private suspend fun waitingPath(job: WhisperJobEntity, download: DownloadEntity?): String? {
+        if (job.awaitDownloadId != null) {
+            if (download?.status != DownloadStatus.DONE) return null
             if (download.kind != "DLSITE_ARCHIVE") {
                 return download.localPath?.takeIf(center.stagingOps::isFile)
                     ?: db.tracks().getById(download.trackId)?.localUri?.takeIf(center.stagingOps::isFile)
@@ -145,7 +154,6 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
             val track = db.tracks().getById(trackId)
             if (center.stagingOps.isFile(track?.localUri)) return track?.localUri
         }
-        val download = relatedDownload(job)
         if (download?.status == DownloadStatus.DONE && center.stagingOps.isFile(download.localPath)) return download.localPath
         return null
     }
@@ -173,20 +181,16 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
         }
     }
 
-    private suspend fun downloadGaveUp(job: WhisperJobEntity): Boolean {
-        job.awaitDownloadId?.let { id ->
-            val row = db.downloads().get(id) ?: return true
-            return row.status == DownloadStatus.FAILED || row.status == DownloadStatus.DONE
+    private suspend fun downloadGaveUp(job: WhisperJobEntity, download: DownloadEntity?): Boolean {
+        if (job.awaitDownloadId == null) {
+            if (job.trackId?.takeIf { it > 0L }?.let { db.downloads().activeForTrack(it) } != null) return false
+            if (job.awaitRemoteUrl?.let { db.downloads().activeForUrl(it) } != null) return false
         }
-        if (job.trackId?.takeIf { it > 0L }?.let { db.downloads().activeForTrack(it) } != null) return false
-        if (job.awaitRemoteUrl?.let { db.downloads().activeForUrl(it) } != null) return false
-        val latest = relatedDownload(job) ?: return true
-        return latest.status == DownloadStatus.FAILED || latest.status == DownloadStatus.DONE
+        return download == null || download.status == DownloadStatus.FAILED || download.status == DownloadStatus.DONE
     }
 
-    private suspend fun downloadError(job: WhisperJobEntity): String? {
+    private fun downloadError(job: WhisperJobEntity, row: DownloadEntity?): String? {
         val error = if (job.awaitDownloadId != null) {
-            val row = db.downloads().get(job.awaitDownloadId)
             if (row?.status == DownloadStatus.DONE) {
                 return center.appContext.getString(
                     if (row.kind == "DLSITE_ARCHIVE") R.string.whisper_archive_track_missing
@@ -194,7 +198,7 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
                 )
             }
             row?.error ?: return center.appContext.getString(R.string.whisper_download_gone)
-        } else relatedDownload(job)?.error
+        } else row?.error
         return error?.let { center.appContext.resolveNoUrl(TextRef.Raw(it), R.string.whisper_download_missing) }
     }
 }

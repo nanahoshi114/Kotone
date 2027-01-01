@@ -282,4 +282,34 @@ class SubtitlePrepSheetConfirmTest {
         assertNull(plan.dlsiteMode)
         assertFalse(plan.cloudUploadConfirmed)
     }
+
+    @Test fun authorizationKeepsTheConfirmedGeminiModelInsteadOfReapplyingTheBundledDefault() {
+        val endpoint = requireNotNull(geminiWhisperEndpoint("gemini-helium"))
+        val plan = buildConfirmedSubtitlePlan(
+            inspectReadiness(baseFacts.copy(cloud = true)), 1, false, false, WHISPER_MODEL_GEMINI, endpoint, true,
+            librarySaveConfirmed = false, downloadConfirmed = false, cloudUploadConfirmed = true, dlsiteMode = null,
+        )
+        val auth = plan.executionAuthorization()
+        assertTrue(auth.permits(target.contentKey, WHISPER_MODEL_GEMINI, endpoint, "gemini-helium"))
+        assertFalse(auth.permits(target.contentKey, WHISPER_MODEL_GEMINI, geminiWhisperEndpoint(null), GEMINI_DEFAULT_MODEL))
+    }
+
+    @Test fun directBilingualDoesNotRequireAnIndependentTranslator() {
+        val omni = QwenRoute(QWEN_BEIJING, "qwen3.8-omni-flash").endpoint
+        val short = QwenRoute(QWEN_BEIJING, QWEN_CONTEXT_ASR).endpoint
+        fun confirm(engine: String, endpoint: String?, gemini: Boolean, qwen: Boolean, translate: Boolean): Boolean {
+            val direct = directTranslationEnabled(engine, endpoint, gemini, qwen)
+            val info = inspectReadiness(baseFacts.copy(cloud = true, translationReady = direct))
+            return canConfirmSubtitlePrep(info, wantTranslate = translate, librarySaveConfirmed = false,
+                downloadConfirmed = false, cloudUploadConfirmed = true, selectedDlsiteMode = null, useTempMedia = true)
+        }
+        assertTrue(confirm(WHISPER_MODEL_QWEN, omni, false, true, true))
+        assertFalse(confirm(WHISPER_MODEL_QWEN, omni, true, false, true))
+        assertTrue(confirm(WHISPER_MODEL_QWEN, omni, false, false, false))
+        assertFalse(confirm(WHISPER_MODEL_QWEN, short, true, true, true))
+        assertFalse(confirm(WHISPER_MODEL_QWEN, QWEN_WHISPER_BASE, true, true, true))
+        assertTrue(confirm(WHISPER_MODEL_GEMINI, geminiWhisperEndpoint(null), true, false, true))
+        assertFalse(confirm(WHISPER_MODEL_GEMINI, geminiWhisperEndpoint(null), false, true, true))
+        assertTrue(confirm(WHISPER_MODEL_GEMINI, geminiWhisperEndpoint(null), false, false, false))
+    }
 }

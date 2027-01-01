@@ -32,4 +32,16 @@ class WhisperPipelineAuthorizationTest {
         assertTrue(supportsDownloadMode(DlsiteDownloadMode.PARTIAL, "abc"))
         assertTrue(supportsDownloadMode(DlsiteDownloadMode.ARCHIVE, null))
     }
+
+    @Test fun qwenAuthorizationIsBoundToExactRegionAndModelNotJustPlatform() {
+        val route = QwenRoute(QWEN_BEIJING, QWEN_CONTEXT_ASR)
+        val authorization = WhisperExecutionAuthorization(key, WHISPER_MODEL_QWEN, route.endpoint, route.model, true)
+        fun accepts(target: QwenRoute) = authorization.permits(key, WHISPER_MODEL_QWEN,
+            target.endpoint, effectiveWhisperId(WHISPER_MODEL_QWEN, target.endpoint))
+        assertTrue(accepts(route))
+        assertFalse(accepts(route.copy(base = QWEN_WHISPER_BASE)))
+        assertFalse(accepts(route.copy(model = QWEN_FILE_MODEL)))
+        assertFalse(authorization.copy(cloudUploadConfirmed = false).permits(
+            key, WHISPER_MODEL_QWEN, route.endpoint, route.model))
+    }
 }

@@ -128,11 +128,16 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         val file = job.localPath?.let(::File)?.takeIf { it.isFile }
         if (file == null && !resumingUpload) {
             db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_audio_missing_download))
+            if (modelId == WHISPER_MODEL_QWEN) {
+                val diagnostics = QwenDiagnostics().apply { route = qwenRoute(job.endpoint) }
+                QwenFailureLog.append(center.appContext.noBackupFilesDir, job.id, diagnostics,
+                    WhisperException(TextRef.Res(R.string.whisper_audio_missing_download)))
+            }
             return
         }
         val base = effectiveWhisperBase(modelId, job.endpoint ?: center.credentials.whisperBaseUrl(modelId))
         when (modelId) {
-            WHISPER_MODEL_QWEN -> runQwen(job, file, base, ticket)
+            WHISPER_MODEL_QWEN -> runQwen(job, file, ticket)
             WHISPER_MODEL_GEMINI -> runGemini(job, requireNotNull(file), ticket)
             WHISPER_MODEL_QWEN3 -> {
                 if (base.isNullOrBlank()) {
@@ -149,7 +154,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
 
     private suspend fun runGemini(job: WhisperJobEntity, file: File, ticket: InflightCalls.Ticket) {
         try {
-            val config = center.credentials.geminiWhisperConfig()
+            val config = center.credentials.geminiWhisperConfig(geminiModelFromEndpoint(job.endpoint))
             val model = resolveGeminiJobModel(job, config.model)
                 ?: throw WhisperException(TextRef.Res(R.string.whisper_error_invalid_model))
             val endpoint = requireNotNull(geminiWhisperEndpoint(model))
@@ -206,13 +211,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (!stillActive(job.id)) return
-            val message = center.appContext.resolveUserError(error, R.string.whisper_error_failed)
-            if (error is WhisperException && error.remoteJobEnded) {
-                db.whisper().failEndedRemote(job.id, message)
-            } else {
-                db.whisper().fail(job.id, message)
-            }
+            failRemote(job.id, error, R.string.whisper_error_failed)
         }
     }
 
@@ -245,34 +244,95 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
 
     private fun fileDurationMs(file: File): Long = LocalAudio.readDurationMs(file.absolutePath) ?: 0L
 
-    private suspend fun runQwen(
-        job: WhisperJobEntity,
-        file: File?,
-        base: String?,
-        ticket: InflightCalls.Ticket,
-    ) {
+    private suspend fun runQwen(job: WhisperJobEntity, file: File?, ticket: InflightCalls.Ticket) {
+        val diagnostics = QwenDiagnostics()
         try {
-            if (base.isNullOrBlank()) {
-                db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_error_missing_base))
-                return
+            val route = qwenRoute(job.endpoint) ?: qwenFail(R.string.whisper_error_invalid_base)
+            diagnostics.route = route
+            val (configured, key) = center.credentials.whisperCredentials(WHISPER_MODEL_QWEN)
+            val token = key ?: qwenFail(R.string.whisper_error_missing_key)
+            if (configured == null || qwenRoute(configured)?.base != route.base) {
+                qwenFail(R.string.whisper_error_endpoint_changed)
             }
-            val token = center.credentials.whisperToken(center.jobCredentialModel(job))
-            if (token.isNullOrBlank()) {
-                db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_error_missing_key))
-                return
-            }
-            if (db.whisper().markRunningIfActive(job.id, 0f) == 0) return
             val remoteId = job.remoteJobId?.takeIf { it.isNotBlank() }
-            val cues = center.qwenFile.transcribe(file, base, ticket, token, remoteId, job.remoteSubmittedAt) { id, at ->
-                withContext(NonCancellable) { db.whisper().setRemoteId(job.id, id, at) }
+            if (db.whisper().markRunningIfActive(job.id, 0f) == 0) return
+            ticket.progress?.metadata(route.model, whisperModelLabel(center.appContext, WHISPER_MODEL_QWEN))
+            if (route.protocol == AudioProtocol.FILE) {
+                val cues = center.qwenFile.transcribe(file, route.base, ticket, token,
+                    remoteId, job.remoteSubmittedAt, route.model, route, diagnostics,
+                    center.credentials.catalog.rules.current().fileLimit(route.model),
+                ) { id, at ->
+                    withContext(NonCancellable) { db.whisper().setRemoteId(job.id, id, at) }
+                }
+                diagnostics.phase = QwenPhase.PUBLISH
+                publishCues(job, cues, route.endpoint)
+            } else {
+                if (remoteId != null || file == null) qwenFail(R.string.qwen_resume_mismatch)
+                val result = runChunks(job, file, route, token, ticket, diagnostics)
+                diagnostics.phase = QwenPhase.PUBLISH
+                publishCues(job, result.cues, route.endpoint, result.bilingualCues)
             }
-            if (!stillActive(job.id)) return
-            publishCues(job, cues, base)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (!stillActive(job.id)) return
-            db.whisper().fail(job.id, center.appContext.resolveUserError(error, R.string.whisper_error_failed))
+            failRemote(job.id, error, R.string.qwen_failed, diagnostics)
+        }
+    }
+
+    private suspend fun failRemote(id: Long, error: Exception, fallback: Int, diagnostics: QwenDiagnostics? = null) {
+        if (!stillActive(id)) return
+        val message = center.appContext.resolveUserError(error, fallback)
+        if (error is WhisperException && error.remoteJobEnded) {
+            db.whisper().failEndedRemote(id, message)
+        } else {
+            db.whisper().fail(id, message)
+        }
+        if (diagnostics != null) QwenFailureLog.append(center.appContext.noBackupFilesDir, id, diagnostics, error)
+    }
+
+    private suspend fun runChunks(
+        job: WhisperJobEntity, file: File, route: QwenRoute, token: String, ticket: InflightCalls.Ticket,
+        diagnostics: QwenDiagnostics,
+    ): GeminiTranscriptResult {
+        diagnostics.phase = QwenPhase.PREPARE
+        val identity = center.qwenRunIdentity(route, job.fingerprint, job.skipTranslate)
+        diagnostics.bilingual = identity.bilingual
+        diagnostics.thinking = identity.thinking
+        ticket.progress?.phase(ProgressPhase.PREPARING)
+        if (center.pipeline.sha256(file) != identity.fingerprint) qwenFail(R.string.qwen_resume_mismatch)
+        diagnostics.phase = QwenPhase.CHECKPOINT
+        val session = QwenChunkSession.open(center.qwenProgress, job.id, identity) {
+            if (route.contextAsr || route.protocol == AudioProtocol.OMNI) {
+                center.workContextResolver?.resolveForWhisperJob(job)
+            } else null
+        }
+        diagnostics.phase = QwenPhase.SPLIT
+        val duration = fileDurationMs(file).takeIf { it > 0 }
+        val chunker = GeminiAudioChunker(center.appContext)
+        val dir = chunker.newWorkDir()
+        try {
+            center.cache?.protect(dir)
+            if (!dir.mkdirs()) qwenFail(R.string.qwen_resume_storage)
+            chunker.qwenStream(file, dir, identity.limits) { chunk ->
+                try {
+                    diagnostics.beginChunk(chunk)
+                    session.accept(chunk) { background, previous ->
+                        coroutineContext.ensureActive()
+                        if (!stillActive(job.id)) throw CancellationException()
+                        ticket.progress?.phase(ProgressPhase.TRANSCRIBING)
+                        center.qwenAudio.transcribe(chunk, route, identity, background, previous, ticket, token, diagnostics)
+                    }
+                    diagnostics.completeChunk()
+                    ticket.progress?.units(chunk.endMs, duration, ProgressUnit.AUDIO_MS)
+                    if (duration != null) db.whisper().setProgress(job.id, (chunk.endMs.toFloat() / duration).coerceAtMost(0.99f))
+                } finally {
+                    if (chunk.owned) chunk.file.delete()
+                }
+            }
+            diagnostics.phase = QwenPhase.MERGE
+            return session.finish()
+        } finally {
+            try { dir.deleteRecursively() } finally { center.cache?.release(dir) }
         }
     }
 
@@ -282,14 +342,15 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         val latestDone = db.whisper().forFingerprint(job.fingerprint).lastOrNull {
             it.id != job.id && it.status == DownloadStatus.DONE
         } ?: return null
-        val gemini = requested == WHISPER_MODEL_GEMINI
-        val endpoint = if (gemini) {
-            val model = resolveGeminiJobModel(job, center.credentials.whisperModelName(requested)) ?: return null
-            geminiWhisperEndpoint(model)
-        } else {
-            effectiveWhisperBase(requested, job.endpoint ?: center.credentials.whisperBaseUrl(requested))
+        val endpoint = when (requested) {
+            WHISPER_MODEL_QWEN -> qwenRoute(job.endpoint)?.endpoint ?: return null
+            WHISPER_MODEL_GEMINI -> {
+                val model = resolveGeminiJobModel(job, center.credentials.whisperModelName(requested)) ?: return null
+                geminiWhisperEndpoint(model)
+            }
+            else -> effectiveWhisperBase(requested, job.endpoint ?: center.credentials.whisperBaseUrl(requested))
         }
-        val requireBilingual = gemini && job.skipTranslate != true && center.credentials.whisperGeminiBilingual()
+        val requireBilingual = job.skipTranslate != true && center.credentials.directBilingual(requested, endpoint)
         return reusableTranslationState(job.fingerprint, requested, endpoint, latestDone, requireBilingual)
     }
 
@@ -303,9 +364,10 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
     ): Boolean? = runCatching {
         val document = parseGeneratedSubtitles(cueFile(fingerprint).readText()) ?: return null
         if (!generatedSubtitlesMatch(document, model, endpoint, latestDone)) return null
-        val alreadyTranslated = model == WHISPER_MODEL_GEMINI &&
-            (document.revisedCues != null || (document.cues.isEmpty() && latestDone.translateStatus == TranslateMark.DONE))
-        if (requireBilingual && !alreadyTranslated && document.cues.isNotEmpty()) return null
+        val alreadyTranslated = supportsDirectBilingual(model, endpoint) &&
+            (document.hasCompleteBilingualCues() || (document.cues.isEmpty() && latestDone.translateStatus == TranslateMark.DONE))
+        if (requireBilingual && document.cues.isEmpty()) return true
+        if (requireBilingual && !alreadyTranslated) return null
         alreadyTranslated
     }.getOrNull()
 
@@ -335,6 +397,9 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
             false
         } else {
             center.translator.queueGenerated(job.id, job.fingerprint)
+        }
+        if (job.model == WHISPER_MODEL_QWEN && db.whisper().get(job.id)?.status == DownloadStatus.DONE) {
+            center.qwenProgress.remove(job.id)
         }
         // publishCues 自己会刷新；复用/续跑路径（finishWritten）只能靠这里通知界面。
         if (switched) center.subtitles.invalidate()

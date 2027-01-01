@@ -127,7 +127,6 @@ import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.WorkReturnTarget
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
-import com.nanahoshi.audioplayer.data.effectiveWhisperBase
 import com.nanahoshi.audioplayer.data.matches
 import com.nanahoshi.audioplayer.data.operation
 import com.nanahoshi.audioplayer.japaneseasmr.JapaneseAsmrClient
@@ -1627,7 +1626,7 @@ fun NowPlayingScreen(
     }
     subtitlePrepReadiness?.let { readiness ->
         val engineId = appGraph.credentials.resolvedWhisperModel()
-        val endpoint = effectiveWhisperBase(engineId, appGraph.credentials.whisperBaseUrl(engineId))
+        val endpoint = appGraph.credentials.whisperEndpoint(engineId)
         val effectiveTranslate = pendingSubtitlePlan?.wantTranslate ?: prepWantTranslate
         val effectiveForceRegenerate = pendingSubtitlePlan?.forceRegenerate ?: prepForceRegenerate
         fun parkAndNavigate(navigate: () -> Unit) {

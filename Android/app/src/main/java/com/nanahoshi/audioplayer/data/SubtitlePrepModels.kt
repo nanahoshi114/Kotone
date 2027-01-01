@@ -39,6 +39,10 @@ data class SubtitlePrepReadiness(
 
 enum class SubtitlePrepOperation { LOCAL_AUDIO, DOWNLOAD_ONLY, IMPORT_AND_DOWNLOAD, TEMP_MEDIA_ONLY }
 
+internal fun ConfirmedSubtitlePlan.executionAuthorization() = WhisperExecutionAuthorization(
+    target.contentKey, engineId, endpoint, effectiveWhisperId(engineId, endpoint), cloudUploadConfirmed,
+)
+
 data class ConfirmedSubtitlePlan(
     val target: SubtitlePrepTarget,
     val requestedAtMs: Long,

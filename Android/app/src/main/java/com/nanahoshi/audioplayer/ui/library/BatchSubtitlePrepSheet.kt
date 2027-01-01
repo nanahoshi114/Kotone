@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.ui.library
 
+import com.nanahoshi.audioplayer.ui.player.cloudAuthorizationSummary
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -75,7 +76,7 @@ internal fun BatchSubtitlePrepSheet(
     onConfigureModel: () -> Unit,
     onRequestLocalNetworkPermission: () -> Unit,
 ) {
-    val stateKey = "${summary.engineId}:${summary.total}:${summary.ready}:${summary.needsDownload}:${summary.unavailable}:${summary.needsLocalNetworkPermission}:${summary.needsCloudAuthorization}:${summary.dlsiteModeRequired}"
+    val stateKey = "${summary.engineId}:${summary.endpoint}:${summary.total}:${summary.ready}:${summary.needsDownload}:${summary.unavailable}:${summary.needsLocalNetworkPermission}:${summary.needsCloudAuthorization}:${summary.dlsiteModeRequired}"
     var downloadConfirmed by rememberSaveable(stateKey) { mutableStateOf(summary.needsDownload > 0) }
     // 云端上传单次授权严格默认不勾选，禁止自动授权。
     var cloudUploadConfirmed by rememberSaveable(stateKey) { mutableStateOf(false) }
@@ -250,7 +251,8 @@ internal fun BatchSubtitlePrepSheet(
                 if (summary.needsCloudAuthorization > 0) {
                     BatchConfirmCheckboxCard(
                         title = stringResource(R.string.batch_subtitle_prep_cloud_title, summary.needsCloudAuthorization),
-                        summary = stringResource(R.string.batch_subtitle_prep_cloud_desc),
+                        summary = cloudAuthorizationSummary(summary.engineId, summary.endpoint,
+                            stringResource(R.string.batch_subtitle_prep_cloud_desc)),
                         checked = cloudUploadConfirmed,
                         onCheckedChange = { cloudUploadConfirmed = it },
                         leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },

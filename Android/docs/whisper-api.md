@@ -4,21 +4,75 @@
 
 ## 听写模型
 
-在「设置 → 听写和翻译」顶部按「本机离线 / 云端大模型 / 局域网自部署」三路径分组引导（高阶处理参数默认折叠）。每个模型分别保存地址、模型名和口令（本机模型无需地址和口令）。切换模型或翻译平台时会载入该项保存过的字段，点「保存」后才启用所选项。「清除」移除当前选中项的地址、口令或模型名，当前启用的模型或平台保持选定。进行中的任务继续用它自己的模型和口令。作品内（`LibraryWorkScreen`）多选直属音频或当前目录发起批量听写时，复用与播放页一致的只读 `SubtitleReadinessInspector` 聚合预检（不递归多版本子目录，云端需显式单次授权）后串行排入 `WhisperCenter`。
+在「设置 → 听写和翻译」顶部按「本机离线 / 云端大模型 / 局域网自部署」三路径分组引导（高阶处理参数默认折叠）。听写与翻译按平台分别保存型号和口令（本机模型无需地址和口令）。切换模型或翻译平台时会载入该项保存过的字段，点「保存」后才启用所选项。「清除」移除当前选中项的地址、口令或模型名，当前启用的模型或平台保持选定。进行中的任务继续用它自己的模型和口令。作品内（`LibraryWorkScreen`）多选直属音频或当前目录发起批量听写时，复用与播放页一致的只读 `SubtitleReadinessInspector` 聚合预检（不递归多版本子目录，云端需显式单次授权）后串行排入 `WhisperCenter`。
 
 | 界面上的名字 | 地址 | 请求 | 说明 |
 | --- | --- | --- | --- |
-| `qwen-audio-3.1-asr` | 固定 `https://dashscope.aliyuncs.com`，界面不显示 | 阿里云官方接口 | 只填 API Key。不论时长都先上传到临时存储再轮询，模型名 `qwen-audio-3.1-asr-flash-filetrans`。超过 1GB 不上传。语言提示为日语 |
-| `Google AI Studio` | 固定 `https://generativelanguage.googleapis.com`，界面不显示 | Files API 断点续传 + `streamGenerateContent`（`alt=sse`） | 填 API Key 与可选模型名（默认 `gemini-3.8-flash`，支持快速填入翻译 Key）。端侧流式 VAD 分片并支持同请求直出日中双语 |
+| 千问AI平台 | 北京 `https://cn-beijing.maas.qianwenaiapi.com` 或原服务 `https://dashscope.aliyuncs.com` | 文件转写、短音频 ASR、多模态 | 填写 API Key 并选择型号。多模态提供双语开关，并按型号提供思考设置 |
+| Google AI Studio | `https://generativelanguage.googleapis.com` | Files API + `streamGenerateContent` | 可填入已保存的 Google 翻译密钥，选择支持音频输入和结构化字幕的语言模型 |
 | `Qwen3-ASR` | 用户填写，不能为空 | `GET /v1/models`，默认 `POST /v1/audio/transcriptions/jobs` 异步提交。仅该 POST 返回 `404` / `405` / `501` 时改用同步 `POST /v1/audio/transcriptions` | 优先取名称含 `qwen3-asr` 的第一项，也接受服务只列出一个自定义模型。多个模型均不匹配时停止，未列出模型时用 `Qwen/Qwen3-ASR-1.7B`。语言为日语，结果为 JSON。支持句级 `segments`、词级 `words` 与词/字级 `timestamps` / `time_stamps`（`text`、`start_time`、`end_time`，单位秒）。词/字级时间轴结合可选 `text` 与停顿断句。只有整段文字时按整首时长生成一条字幕，缺少时长和时间轴时提示「没有时间信息」 |
 | `SenseVoiceSmall` | 本机运行 | 离线识别 | 使用 2024-07-17 多语种包，识别语言设为日语 |
 | Parakeet 0.6B 日语（CTC） | 本机运行 | 离线识别 | 使用 NVIDIA 日语模型的 INT8 CTC 导出版本 |
 
-`qwen-audio-3.1-asr` 和 `Google AI Studio` 是线上模型：界面不显示地址，只保存 API Key（`Google AI Studio` 另存可选模型名），不使用地址栏里留下的内容。`Qwen3-ASR` 要填地址和口令；服务不检查口令时，填任意非空内容即可。保存听写地址时不会自动补 `/v1`；`Qwen3-ASR` 只在请求时补。
+### 云端模型目录
 
-`qwen-audio-3.1-asr` 上传后的轮询每 2 秒一次，总上限 30 分钟。听写任务串行执行，服务端长期不给结果时不能让一个任务永久占住队列：超时先取消正在查询任务状态的网络请求，再把任务记为失败「听写超时，请重试」，可以手动重试。超时只针对轮询，用户点「中止」仍然是取消，任务显示「已中止」，两者不混淆。
+1. 填写密钥后点「模型」下拉框，直接打开「选择模型」弹窗。下拉框中长型号单行省略，弹窗内完整显示、可换行。首次用相应密钥打开时联网。目录按平台、服务地址和密钥的单向摘要隔离。仅在本机保存经校验的型号和归一化的能力证据（含尚未适配的候选），不保存描述、报价、密钥、请求头或完整响应。切换配置时取消旧请求；听写与翻译分别保留草稿，选中后点「保存」才生效。新配置默认使用北京听写服务，旧密钥留在 DashScope，两处密钥的存储键独立，切换服务不带入另一域名的密钥。旧版自定义翻译地址只迁移同源 HTTPS 凭据，跨域名只保留可识别的平台和型号供重新配置。
+2. [Google](https://aistudio.google.com/api-reference/models/list-models) 使用 `/v1beta/models` 和 `nextPageToken`；千问使用原生 `/api/v1/models`，按 [page_no、page_size、output.total](https://help.aliyun.com/zh/model-studio/list-models) 读取；[DeepSeek](https://api-docs.deepseek.com/zh-cn/api/list-models/) 使用 `/models`。只发 GET，不测试推理。服务端未实现该格式或未列出某种模型时，不跨域查询，也不补发推理。
+3. `CloudModelCatalog.kt` 先核对实际目录。明确停用、重复项的有效信息冲突、模态相悖、纯翻译、语音合成、实时专用或向量型号不放行。普通语言模型已知输出上限默认需 ≥ 8192；千问新型号需有 `TG` 及明确文本输入、输出；DeepSeek 需文本输入输出；Google 还需 `generateContent`。只在协议已支持时用精确 ID 规则补足缺失信息。文字型号不按厂商前缀限制，保留服务端原始大小写和厂商前缀。
+4. 完整成功后替换本机列表（包括空结果）。再次打开和重启不自动联网。认证失败、超时、分页缺失、格式错误均保留旧目录。旧版配置先在设置中获取目录核对；已选型号不再可用时保留选择并提示重选，不静默换型号，不打断在途请求。服务诊断不会写入目录。
+5. 播放页和作品批量确认绑定音轨、平台、服务与实际型号。若已有字幕的生成来源不一致，不能直接复用。旧千问平台标识仅保留作偏好和历史任务兼容，旧版裸地址对应原文件转写型号；原有型号记录 `{服务地址}/models/{型号}`。新增的千问音频型号把已确认协议固化为 `{服务地址}/protocol/{协议}/models/{型号}`，用于授权、队列、断点和来源核对，不作为实际请求 URL。若 SHORT 上下文开关不同于历史约定，在 `/models/` 前额外固化 `/context` 或 `/plain`；授权摘要读取同一个标记，已授权的旧任务不会额外发送作品背景。
 
-地址是局域网、本机或 `.local` 时（只可能是 `Qwen3-ASR`），Android 17 要在请求前申请 `ACCESS_LOCAL_NETWORK`。公网地址不申请。已排队或恢复轮询的任务缺少授权时会在请求前失败，可从下载页重试并授权。判定使用 `isLocalNetworkAddress`，仅解析字面 IP、不额外发起 DNS 查询。已移除模型的偏好迁移至 `qwen-audio-3.1-asr`（不生成虚假密钥，旧模型待执行任务明确失败）。本机模型直接读取本地文件，且 JNI 解码与 `release` 不得并发。
+#### 模型规则库与维护
+
+维护入口：[云端模型规则维护指南](model-rules.md)（新增与停用型号、参数、推荐顺序、校验、发布与回退）。
+
+- 旧版 APK 继续使用 [v1 文件](../app/src/main/resources/kotone/model-rules-v1.json) 和旧缓存。新版 APK 使用独立的 v2 通道（起始内容版本 5，规则键 `model_rules_v2`），读取旧目录证据但使用 `v2:` 前缀另存更新后的目录。旧目录未区分推理与文本预算时须手动刷新后才能按新阈值完整重算。
+- 新客户端规则：[model-rules-v2.json](../app/src/main/resources/kotone/model-rules-v2.json)。APK 内置同一文件；首次获取某一份目录或用户主动刷新时并行检查 [GitHub main 原始文件](https://raw.githubusercontent.com/nanahoshi114/Kotone/main/Android/app/src/main/resources/kotone/model-rules-v2.json)。独立 HTTPS GET，无查询参数、平台密钥、Cookie 或业务内容，不跟随重定向、不做推理探测，5 秒超时，解压后最多 128 KiB。未发布、GitHub 不可达、格式异常、版本落后时继续使用上次有效规则或内置规则。重开、旋转、重启、执行任务不发规则请求。
+- 只有平台完整返回且配置草稿仍有效时才接纳更新，版本仅递增。规则所有平台共享；目录仍按地址与密钥隔离。变更后使用各自保存的证据本地重算，不能凭规则添加账号目录中不存在的型号。只有筛选结果的旧目录仍按当前平台排除停用型号、旧别名和不兼容的用途，不补充新用途，也不改写旧缓存。升级后请手动刷新一次。规则本身无法发现上次获取后才上架的型号，这类变化需要刷新对应平台。
+- 平台回退型号、替代建议、默认思考开关/档位、思考参数协议、Gemini 预算映射、文件与分片限制、SHORT 上下文及词级时间戳、输出预算门槛均见[平台默认值](model-rules.md#平台默认值)和[听写策略](model-rules.md#听写策略)。用户已保存的有效设置优先，替代建议需手动选择保存。下文数字为当前规则值，资源安全上限仍由客户端强制执行。历史协议、断点默认值与已经归一化的旧名称由不可远程改写的 `legacy` 解释。规则只描述已实现的用途与参数，不可设置 URL、请求头、提示词、任意参数或代码。验证依赖固定仓库 HTTPS、严格格式与版本检查，不含独立的离线签名。新协议、参数类型或响应结构仍需更新应用。
+- [Hydrogen](https://aistudio.google.com/docs/models/gemini-4-hydrogen) 和 [Helium](https://aistudio.google.com/docs/models/gemini-helium) 可用于 Google 听写和翻译。Google 听写已知输出上限默认需 ≥ 16384，新型号还需明确的音频、文本输入、文本输出、流式和结构化能力或精确规则。千问新全模态型号需明确音频和文本输入、文本输出及 `Multimodal-Omni`；新的 ASR 类型不能仅凭名称或 `ASR` 猜测具体返回协议。
+- 千问翻译保留 `maas.qianwenaiapi.com`，另可显式选择 `cn-beijing.maas.qianwenaiapi.com`，分别检查对应目录和凭据，调用同源 `/compatible-mode/v1/chat/completions`。某些[第三方模型](https://platform.qianwenai.com/docs/developer-guides/getting-started/model-selection)只在特定地域或开通后可用。按[思考模式](https://platform.qianwenai.com/docs/developer-guides/text-generation/thinking)及 [Chat API](https://platform.qianwenai.com/docs/api-reference/chat/openai-chat) 处理差异。GLM-5.4、MiniMax M4 等必开思考，不传关闭字段；MiniMax 不指定温度。新型号无参数规则时只发送基本消息、原始型号和受限输出预算，不猜测温度、思考或 JSON Schema 参数。服务默认思考可能产生额外费用。
+- [千问思考规则](model-rules.md#千问思考规则)只展示独立档位，不把兼容映射或 Token 预算当作额外档位。关闭时不发 `reasoning_effort`；必开型号不发关闭指令。目录未返回 `Reasoning` 不等于不支持；明确否定、预算不足或可用档位限制仍生效。v3 规则把 4 个专用和 10 个指定开源型号标记为停用。新格式目录可从本地能力记录重算；曾把缺标签保存成否定结果的旧目录需手动刷新一次。
+
+#### 配置推荐模型
+
+规则中的 `recommendations` 按平台分别指定听写与翻译的推荐顺序。只置顶当前目录中通过该用途筛选的型号。列表和下拉框显示“（推荐）”，保存、鉴权、排队和接口请求仅使用原始 ID，不自动更换已选型号。字段说明和示例见[修改推荐名单](model-rules.md#修改推荐名单)。
+
+旧通道版本 4 和新通道版本 5 的千问听写推荐依次为 `qwen-audio-4-asr`、`qwen-audio-3.1-asr-flash-filetrans`、`qwen3.8-omni-flash`。
+
+### 千问AI平台听写
+
+- **[文件转写](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr-filetrans/http-api)**：整首临时上传，申请策略与异步提交使用同一型号。超过 1 GB 不上传。中断、超时或远端状态不明时保留任务编号与原提交时间，手动重试只恢复查询。仅收到明确的任务或子任务失败终态（`FAILED`）才清除编号和提交时间，不自动重新上传。此时手动重试会重新提交音频，可能再次计费。若轮询中断后清理了本地副本，播放器普通生成会先补下载；核对曲目身份、实际音频摘要、服务、型号和生成模式后，恢复原任务和提交时间，不重复上传。明确选择重新生成时不复用旧编号。
+- **[短音频 ASR](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api)**：原生多模态生成接口，日语提示。解析顶层或 `output` 下的句子和词级时间；3.1 短音频以词级固定标记判断时间是否稳定。相同起点且覆盖旧区间的流式结果按修订处理，保留不同时间的真实重复语句，不按事件数累加用量。按起点跟踪未完成语句；其他起点的完整句不能消除它，未全部完成的分片不写入断点。有效句子内的零时长词保留文字与标点，合入前一个有效词；句首的合入后一个有效词。若零时长词合并后无法恢复原文标点，或词级无法可靠分组，使用整句原文和句级时间，不伪造词时长。句级时间和全文一致性仍须通过校验。Qwen-Audio-4-ASR 附作品标题、音轨名、标签和精简简介，后续段附上一分片最后几句日文；合计含模拟应答不超过 400 字符。第一段或上一段静音时不引用更早的台词，不附带中文译文。未入库音轨按限定内容键匹配队列中的作品编号；若队列已切换，可从通过校验的 asmr.one 或 DLsite 音轨键恢复完整编号。没有资料时按可用信息发送，参考文字不写入字幕。
+- **[多模态](https://platform.qianwenai.com/docs/developer-guides/speech/multimodal-speech)**：兼容接口 `chat/completions` 流式返回文本，区分思考和字幕，校验时间码、截断和译文。只听写时不生成中文。「一次输出日中双语」与 Gemini 独立保存，默认开启；请求双语时每条都需有译文，不要求翻译平台，不另调润色。关闭时或选 ASR 时由独立翻译服务处理，失败保留日文供重试。
+- **多模态思考**：按听写型号独立于翻译和双语开关保存。`qwen3.8-omni-flash` 默认开启且默认 `xhigh`，可选 `low/medium/xhigh`；`qwen3-omni-flash` 默认关闭，只支持开关。3.5 Omni 与 ASR 不发送思考字段。使用顶层 `enable_thinking`，只在开启且有档位时发送 `reasoning_effort`，不发送 `thinking_budget`。同一次分片任务从开始时固定这些参数，后续调整不改变已发起的请求或剩余分片。
+- **切片**：按 [ASR 音频规格](https://platform.qianwenai.com/docs/developer-guides/speech/asr) 限制请求。复用 Gemini 解码和 VAD 切点，千问固定用 16 kHz 单声道 PCM WAV 以便复核。按型号和双语模式选取 120、150 或 195 秒目标，加上各 12 秒切点窗口和尾段预算，发送前校验时长、WAV 与包含 Base64 的整个请求体（应用保守上限 10,000,000 字节）。不会直接上传高码率源文件。静音片不发请求，按片内时码加偏移并在交界处去重。
+- **手动断点续做**：每段检查通过后把字幕、时间范围、必要的背景、参数及摘要原子写入 `noBackupFilesDir/qwen-subtitle-progress/` 下的任务文件。不保留分片音频，不进入迁移包。中断任务标记失败，不自动重发；点重试后本地重新分片核对摘要和边界，跳过已保存部分。音源、服务、型号、双语模式、实际思考开关与档位、时间戳模式、分片参数不符或记录损坏时停止。旧版未记录思考参数的断点按原服务默认值比较；关闭思考时不比较未使用的强度。复用失败任务前即核对断点；例如改选单语与现有双语断点冲突时，不覆盖原任务的翻译选项、进度和断点，可按原参数手动重试。补下载被中止或失败时，任务仍可按原参数重试。此时数据库的空指纹仅表示正在等待文件；仍验证断点完整性、服务、型号、双语、思考和分片参数，补下载完成后严格核对实际摘要，不一致就停止并保留断点。未收到结果的请求可能已计费。只在整首完成后发布，完成或删除任务后清理。未入库音频仍遵循临时缓存回收规则，副本丢失需重新取得相同音频。
+
+`Qwen3-ASR` 要填地址和口令；服务不检查口令时，填任意非空内容即可。保存听写地址时不会自动补 `/v1`；`Qwen3-ASR` 只在请求时补。
+
+千问文件转写上传后的轮询每 2 秒一次，总上限 30 分钟。听写任务串行执行，服务端长期不给结果时不能让一个任务永久占住队列：超时先取消正在查询任务状态的网络请求，再把任务记为失败「听写超时，请重试」，可以手动重试。超时只针对轮询，用户点「中止」仍然是取消，任务显示「已中止」，两者不混淆。
+
+地址是局域网、本机或 `.local` 时（只可能是 `Qwen3-ASR`），Android 17 要在请求前申请 `ACCESS_LOCAL_NETWORK`。公网地址不申请。已排队或恢复轮询的任务缺少授权时会在请求前失败，可从下载页重试并授权。判定使用 `isLocalNetworkAddress`，仅解析字面 IP、不额外发起 DNS 查询。已移除模型的偏好迁移至千问AI平台（不生成虚假密钥，旧模型待执行任务明确失败）。本机模型直接读取本地文件，且 JNI 解码与 `release` 不得并发。
+
+#### 千问听写失败诊断
+
+千问AI平台的短音频 ASR、多模态和整首文件转写在任务执行失败时，除原错误提示外，在应用私有目录 `no_backup/qwen-diagnostics/failures.jsonl` 追加一行 JSON。按发生顺序保留最近 64 次（所有任务合计），重试成功、清理断点或清缓存不会抹去之前的失败。成功、主动取消和独立翻译不新增记录。日志与数据库和断点分开，原子替换，写入失败不改变任务状态。不记录排队前的配置检查、进程被强制结束时来不及捕获的错误或升级前的失败。
+
+在允许 `run-as` 的调试安装上，用以下命令只读查询。多台设备时给 `adb` 加 `-s <设备序列号>`。第二条以任务 92 为例，在电脑上运行，需要 `jq`。
+
+```sh
+adb exec-out run-as com.nanahoshi.audioplayer cat no_backup/qwen-diagnostics/failures.jsonl
+adb exec-out run-as com.nanahoshi.audioplayer cat no_backup/qwen-diagnostics/failures.jsonl | jq -c 'select(.jobId == 92)'
+```
+
+首次失败前可能没有该文件。无法使用 `run-as` 时先核对设备、用户和安装包是否可调试，不要为排查卸载或清除数据。无需导出完整数据库或 `.progress` 断点。
+
+- `atMs` 为 Unix 毫秒，`jobId` 为本地任务号，`protocol` 为 `OMNI`、`SHORT` 或 `FILE`。仅记录内置可识别的精确型号、实际双语与思考开关和白名单档位。新目录型号不直接写入。按时间和任务号区分同一任务的多次失败。
+- `phase` / `reason` 标明失败阶段和具体原因。分片 `chunk`、字幕 `cue`、单词 `word` 从 **1** 开始；`completed` 是本轮已通过的分片数（含复用）。`startMs/endMs` 是该片在整轨上的位置，`durationMs` 是片长。文件转写没有分片；无相关数据时字段省略。ASR 的句子序号按当前事件内的位置或最终排序后的句子计。
+- `cueStartMs/cueEndMs/previousStartMs` 为片内毫秒。`END_AFTER_CHUNK` 可结合 `overByMs` 查看超出片长多少毫秒；`START_OUT_OF_ORDER` 检查起点倒退；`EMPTY_INTERVAL` 表示结束不晚于起点。多模态仍严格拒绝越界，短音频 ASR 保留原有的 100 ms 末尾容差和零时长词规则。
+- 先看 `http`、`stream`、`events` 和 `finish`。例如 `MISSING_STOP` 表示未收到正常结束标记，`ABNORMAL_FINISH` 配合 `LENGTH` 表示模型报告长度限制，未知结束值仅记 `OTHER`。即便 HTTP 200 且 `STOP`，仍可能因字幕 JSON 无效、`MISSING_TRANSLATION`、`REPETITION_STREAK` / `REPETITION_DISTRIBUTED` 等被拒绝。`ASR_UNFINISHED` 表示仍有未结束的句子；`ASR_TRANSCRIPT_MISMATCH` 表示句子与全文不一致。
+- 不写入请求头、凭据、URL、远端任务号、文件名、音频或指纹、作品背景、台词、译文、思考内容、原始返回、原始异常或堆栈。不写入 Logcat，不进入系统备份或迁移包。
 
 ### Qwen3-ASR 异步接口与接入要点
 
@@ -30,7 +84,7 @@
 
 ### Google AI Studio 听写与直出双语
 
-- **独立凭证与设置入口**：后端模型标识为 `google-ai-studio`，默认模型 `gemini-3.8-flash`（`gemini-2.5-pro` / `gemini-2.5-flash` 自动解析至最新可用模型，模型名格式非法时立即提示）。听写 API Key、可选模型名及行为选项（「一次输出日中双语」默认开启、「深度思考」默认关闭、「思考强度」默认 `medium`、「放宽安全过滤」默认关闭、「简化语气词」默认开启并在帮助中强烈建议开启）保存在独立偏好键中，与翻译侧 `TranslatePlatform.GOOGLE_AI_STUDIO` 完全隔离，保存、修改或清除任一侧均不影响另一侧。有作品资料时默认自动附带作品标题、当前音轨名、标签和简介（排除声优名单），不再单独提供开关；「设置 → 听写和翻译」中各行为开关的详细说明统一收拢到卡片右上角 `?` 帮助弹窗，保持主界面简洁。选中 `Google AI Studio` 听写且翻译侧已有可用 Key 且与当前听写输入框不一致时，设置页提供「填入翻译 API Key」按钮将翻译 Key 填入听写草稿。
+- **独立凭证与设置入口**：后端模型标识为 `google-ai-studio`，实际型号从已获取目录选择。听写 API Key、模型名及行为选项（「一次输出日中双语」默认开启、「深度思考」默认关闭、「思考强度」默认 `medium`、「放宽安全过滤」默认关闭、「简化语气词」默认开启并在帮助中强烈建议开启）保存在独立偏好键中，与翻译侧 `TranslatePlatform.GOOGLE_AI_STUDIO` 完全隔离，保存、修改或清除任一侧均不影响另一侧。有作品资料时默认自动附带作品标题、当前音轨名、标签和简介（排除声优名单），不再单独提供开关；「设置 → 听写和翻译」中各行为开关的详细说明统一收拢到卡片右上角 `?` 帮助弹窗，保持主界面简洁。选中 `Google AI Studio` 听写且翻译侧已有可用 Key 且与当前听写输入框不一致时，设置页提供「填入翻译 API Key」按钮将翻译 Key 填入听写草稿。
 - **方案 1 `endpoint` 模型名复用**：`whisper_jobs.endpoint` 与字幕 `origin.endpoint` 复用规范化地址 `https://generativelanguage.googleapis.com/models/{model}`，确保不同模型名的听写任务与生成字幕各自独立命中复用。请求「生成字幕和翻译」且开启「一次输出日中双语」时，若已存在同模型地址的纯日文生成字幕（无 `revisedCues` 且非空静音），复用校验会判定为未满足双语要求并重新生成双语字幕；仅请求「生成字幕」时仍可复用。
 - **端侧直传、快速解码与流式 Silero VAD 分片封装**：
   - 时长不超过单段加尾合并上限（单语 ≤ 11 分钟、双语 ≤ 7 分钟）且体积 ≤ 16 MiB 的压缩音频（`mp3` / `m4a` / `aac` / `ogg` / `opus` / `webm`；`m4a`/`mp4` 与 `webm` 须通过容器纯音频校验且 WebM 需含 `webm` DocType）直接复用原文件流式上传，不经本地重编码且不删除原文件。
@@ -54,7 +108,9 @@
 
 确认时固定曲目、引擎、实际模型和服务端点。文件暂存和哈希计算后以及写入队列前复检，授权不符时不入队。只同意下载不代表同意永久入库，DLsite 单文件请求也不会自动改为完整原始包。ASMR 和 DLsite 听写、生成字幕和清理使用来源限定的内容键，重连占位地址不用于关联。
 
-播放页按曲目身份冻结目标。准备阶段只检查可读副本、模型、翻译配置和局域网权限，不暂存或提交音频。已有可读副本可直接使用；缺少音频时须确认入库或下载（未入库且支持 `TEMP_MEDIA_ONLY` 的在线来源在 `SubtitlePrepSheet` 默认提供「仅临时缓存生成（不入库）」与「加入音频库并下载后生成」二选一；选择临时缓存时音频下载至 `cacheDir/temp_media/` 并在 24 小时后或执行「清理缓存」时回收，不写入音频库或下载列表），云端音频上传另需本次授权。离开设置后重新检查，若已切歌则再次确认原目标。JA 切分文件与原作文件缺失分别报错，不回退到其他音轨。
+播放页按曲目身份冻结目标。准备阶段检查可读副本、临时缓存容量、模型、翻译配置和局域网权限，不暂存或提交音频。已有可读副本可直接使用；缺少音频时须确认入库或下载（未入库且支持 `TEMP_MEDIA_ONLY` 的在线来源在 `SubtitlePrepSheet` 默认提供「仅临时缓存生成（不入库）」与「加入音频库并下载后生成」二选一；选择临时缓存时音频下载至 `cacheDir/temp_media/` 并在 24 小时后或执行「清理缓存」时回收，不写入音频库或下载列表），云端音频上传另需本次授权。离开设置后重新检查，若已切歌则再次确认原目标。JA 切分文件与原作文件缺失分别报错，不回退到其他音轨。
+
+临时缓存上限取 150 MiB 与用户缓存限额中的较小值，并扣除其他活跃租约下的成品及当前传输的实际占用。asmr.one 优先按当前音频地址匹配文件树中的单文件大小，必要时仅查询响应头；不会以整作大小或时长估算。超限时预检显示文件大小和当前可用上限，只禁用临时方式；不会自动入库。大小未知时提示上限但允许尝试。真正传输时再次核算可用空间，流式读取超限也会明确提示并删除半成品。
 
 听写和自动翻译使用独立执行通道：同时听写一首，原文保存成功后将 `whisper_jobs.translateStatus` 置为 `QUEUED`，释放听写位置并继续下一首。自动翻译、独立翻译和润色共用一个执行位置，等待期间保持排队，取得位置后才标为 `RUNNING`。原听写任务行显示「等待翻译」或「翻译中」，相同生成字幕指纹的翻译请求统一去重。翻译或润色失败不阻塞其他音频的听写。字幕写入仍受写锁、源字幕校验和持久化发布记录保护，网络请求不持有字幕写锁。
 
@@ -97,7 +153,7 @@ Parakeet 由 NVIDIA 创建，sherpa-onnx 将其 CTC 分支导出为 ONNX 并量�
 
 ## 日文字幕校对与翻译
 
-翻译平台限定千问 AI 平台、DeepSeek 和 Google AI Studio，地址固定、密钥与模型名按平台独立保存；平台地址、默认模型及思考参数集中于 `data/TranslatePlatforms.kt`（修改时保留平台字段差异），思考内容不写入字幕（OpenAI 兼容平台不取 `reasoning_content`，Google AI Studio 过滤 `thought: true` 分片）。Google AI Studio 使用原生 `POST /v1beta/models/{model}:generateContent`（`x-goog-api-key` 请求头鉴权且禁用重定向），默认模型 `gemini-3.8-flash`，请求省略 `temperature`、`maxOutputTokens` 含思考 token（关闭思考 16384 / 开启思考 32768）；已下线的 `gemini-2.5-pro` / `gemini-2.5-flash` 会自动解析至 `gemini-3.8-flash` / `gemini-3.5-flash-lite`，Gemini 3 / 4 不支持彻底关闭思考（关闭发 `thinkingLevel: "low"`，开启支持 `low` / `medium` / `high`），仍在服役的 `gemini-2.5-flash-lite` 等 2.5 模型使用 `thinkingBudget`（关闭为 0，开启对应 1024 / 8192 / 24576）。「设置 → 听写和翻译 → 翻译行为选项」在启用 Google AI Studio 时提供默认关闭的「放宽安全过滤」开关，开启后显式对 4 项可调分类附加 `BLOCK_NONE`（关闭时不发送阈值，沿用平台默认策略）；遇到安全拦截、`401` / `403` / `400 API_KEY_*` 鉴权失败或 `429` 限流时分别提示对应错误。
+翻译平台限定千问AI平台、DeepSeek 和 Google AI Studio，地址固定、密钥与模型名按平台独立保存；基础地址见 `data/TranslatePlatforms.kt`，默认模型见规则文件的 `defaults`，逐型号能力与参数见[模型规则维护指南](model-rules.md)（修改时保留平台字段差异），思考内容不写入字幕（OpenAI 兼容平台不取 `reasoning_content`，Google AI Studio 过滤 `thought: true` 分片）。Google AI Studio 使用原生 `POST /v1beta/models/{model}:generateContent`（`x-goog-api-key` 请求头鉴权且禁用重定向），请求省略 `temperature`，`maxOutputTokens` 不超过已知目录上限；Gemini 3 / 4 不支持彻底关闭思考（关闭发 `thinkingLevel: "low"`，开启按型号提供档位，Hydrogen 另有 `xhigh`，Helium 另有 `minimal` / `xhigh`），仍在服役的 `gemini-2.5-flash-lite` 等 2.5 模型使用 `thinkingBudget`（关闭为 0，开启对应 1024 / 8192 / 24576）。「设置 → 听写和翻译 → 翻译行为选项」在启用 Google AI Studio 时提供默认关闭的「放宽安全过滤」开关，开启后显式对 4 项可调分类附加 `BLOCK_NONE`（关闭时不发送阈值，沿用平台默认策略）；遇到安全拦截、`401` / `403` / `400 API_KEY_*` 鉴权失败或 `429` 限流时分别提示对应错误。
 
 生成字幕后的自动翻译和对现有字幕发起的翻译共用处理流程。「设置 → 听写和翻译 → 翻译行为选项」提供独立的「日文校对」和「语义合并」开关（默认均关闭，仅对日文字幕生效）：
 
@@ -112,7 +168,7 @@ Parakeet 由 NVIDIA 创建，sherpa-onnx 将其 CTC 分支导出为 ONNX 并量�
 
 启用「语义合并」时，合并限制为软限制，按听写模型区分：`qwen-audio-3.1-asr`和 `google-ai-studio`（在线整句级长条目）每条合并最多 2 条、跨度最多 18 秒；其他模型最多 4 条、跨度最多 12 秒；合并后日文和中文各最多 80 个非空白字符，单条输出不限字数。App 按时间轴给出参考分组（不限制条间空隙——语义合并常跨长停顿，跨度上限已限制合并字幕覆盖的静音长度），并对自身时长或字数已超限的条目标记 `lock`，禁止模型将其与前后合并。字幕 JSON 每条只含 `id`、`group`、`text` 和可选 `lock`，不含时间戳。模型确属同一句的相邻条目可合并，参考分组内优先、确属同一句时也可跨相邻组；返回 `captions` 数组，`source` 编号连续且按顺序覆盖全部源条目，不能把一条原条目拆进两条输出。结构合法（JSON 可解析、编号连续全覆盖、不违规合并、启用校对时日文非空、中文非空）是硬要求；条数、跨度、字数、`lock` 为软限制，违规不拒绝交付，而是收集成可执行反馈。「自动修正合并格式」开关（仅在开启「语义合并」时显示，默认关闭）打开后软违规时附上一次返回与具体违规项，让模型只拆分违规组修正一次；关闭或修正后仍违规则直接交付字幕。启用任一项日文结构化选项时，每批最多 2 次请求（首次 + 一次后续：结构损坏盲目重试，或软违规定向调优），结构损坏重试后仍失败则任务失败，错误详情附具体结构原因和模型返回的裁剪片段（地址已清洗，最多 1500 字符）。服务请求失败时可在详情查看 HTTP 状态码。请求显式设置 `max_tokens`（思考开启时更高），返回被截断时错误信息单独标注。解析容忍任意位置代码围栏和前后杂文，提取首个配平 JSON 对象。
 
-千问 AI 平台在执行结构化日文翻译（开启「日文校对」或「语义合并」，含合并修正请求）时，附带 OpenAI 兼容的 `response_format`（`type: "json_schema"`、`name: "subtitle_captions"`、`strict: true`；仅语义合并时省略 `japanese` 字段；开启思考时若接口返回 HTTP `400`，自动去掉 `response_format` 回退重试一次），逐条行协议翻译与润色不附带该字段。结构化日文翻译提示词约束中文译文中的引号统一使用 `「」`，若 JSON 字符串内确需保留半角双引号 `"` 须转义为 `\"`。
+千问AI平台在支持 JSON Schema 的型号上执行结构化日文翻译（开启「日文校对」或「语义合并」，含合并修正请求）时，附带 OpenAI 兼容的 `response_format`（`type: "json_schema"`、`name: "subtitle_captions"`、`strict: true`；仅语义合并时省略 `japanese` 字段；开启思考时若接口返回 HTTP `400`，自动去掉 `response_format` 回退重试一次），逐条行协议翻译与润色不附带该字段。结构化日文翻译提示词约束中文译文中的引号统一使用 `「」`，若 JSON 字符串内确需保留半角双引号 `"` 须转义为 `\"`。
 
 全部批次完成并校验后保存。生成字幕文件保留 `origin`、可选 `language` 和原始 `cues`，在 `revisedCues` 中保存显示用的双语结果。现有字幕的 `extra-*.json` 翻译覆盖记录原字幕文字与时间轴的 `sourceFingerprint`，匹配时才应用。旧字幕继续可读。合并条目记录 `sourceCount`；润色不再按合并条目字数硬拒绝（字数为软限制）。自动润色在保存前执行，失败时使用初译。手动润色只更新中文。
 
@@ -168,7 +224,7 @@ SRT 优先保留有效结束时间；缺失时依次使用下一句较晚的开�
 
 诊断逐项显示结果，刷新会取消上一轮，旧结果不能覆盖新结果。asmr.one 使用作品信息 GET 请求。诊断不展示请求头、响应正文或原始异常。
 
-仅检查当前选用的听写模型。Qwen3-ASR 一次读取地址和密钥，补齐一次 `/v1` 后请求 `/models`；缺少配置不发请求。Android 17 及以上访问局域网前检查权限。模型列表请求拒绝非本地明文 HTTP 地址，不跟随重定向。诊断不上传音频。
+云端听写和翻译诊断仅查询当前服务的目录，不覆盖设置中的已保存列表。Qwen3-ASR 一次读取地址和密钥，补齐一次 `/v1` 后请求 `/models`；缺少配置不发请求。Android 17 及以上访问局域网前检查权限。模型列表请求拒绝非本地明文 HTTP 地址，不跟随重定向。诊断不上传音频。
 
 ## 播放时的内嵌歌词回退与阅览（S04a / S04b）
 

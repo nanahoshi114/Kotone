@@ -48,7 +48,7 @@ import com.nanahoshi.audioplayer.data.TaskKey
 import com.nanahoshi.audioplayer.data.TaskProgressSnapshot
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.WhisperStart
-import com.nanahoshi.audioplayer.data.WhisperExecutionAuthorization
+import com.nanahoshi.audioplayer.data.executionAuthorization
 import com.nanahoshi.audioplayer.data.executionContentKey
 import com.nanahoshi.audioplayer.data.hasUnresolvedAsmrIdentity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
@@ -56,8 +56,6 @@ import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.data.effectiveWhisperBase
 import com.nanahoshi.audioplayer.data.isLocalNetworkAddress
-import com.nanahoshi.audioplayer.data.WHISPER_MODEL_GEMINI
-import com.nanahoshi.audioplayer.data.geminiWhisperEndpoint
 import com.nanahoshi.audioplayer.data.matchesActiveWhisper
 import com.nanahoshi.audioplayer.data.matchesFailedWhisper
 import com.nanahoshi.audioplayer.graph
@@ -146,7 +144,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val row: QueuedTrack,
         val translate: Boolean,
         val forceRegenerate: Boolean,
-        val geminiModel: String?,
     )
 
     private var frozen: PrepRequest? = null
@@ -706,7 +703,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val info = inspector.inspectReadiness(row)
-                frozen = PrepRequest(row, translate, forceRegenerate, geminiModel())
+                frozen = PrepRequest(row, translate, forceRegenerate)
                 readiness.value = info
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -755,11 +752,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         execute(plan.pinScope(readiness.value ?: return), originalConfirmed = false)
     }
 
-    private fun geminiModel() = if (graph.credentials.resolvedWhisperModel() == WHISPER_MODEL_GEMINI) {
-        graph.credentials.whisperModelNameInput(WHISPER_MODEL_GEMINI)
-    } else null
-
-    private fun endpoint(model: String) = effectiveWhisperBase(model, graph.credentials.whisperBaseUrl(model))
+    private fun endpoint(model: String) = graph.credentials.whisperEndpoint(model)
 
     private val inspector = SubtitleReadinessInspector(graph, getApplication<Application>())
 
@@ -777,9 +770,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     ContentIdentity.resolve(it)?.contentKey ?: "queue:${it.queueItemId}"
                 }
                 val model = graph.credentials.resolvedWhisperModel()
-                if (plan.engineId != model || plan.endpoint != endpoint(model) || request.geminiModel != geminiModel()) {
+                if (plan.engineId != model || plan.endpoint != endpoint(model)) {
                     graph.show(R.string.whisper_error_endpoint_changed)
-                    frozen = request.copy(geminiModel = geminiModel())
                     readiness.value = info
                     return@launch
                 }
@@ -799,22 +791,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 // A network import may have taken long enough for the engine/endpoint to change.
-                if (graph.credentials.resolvedWhisperModel() != model || endpoint(model) != plan.endpoint ||
-                    request.geminiModel != geminiModel()
-                ) {
+                if (graph.credentials.resolvedWhisperModel() != model || endpoint(model) != plan.endpoint) {
                     graph.show(R.string.whisper_error_endpoint_changed)
-                    frozen = request.copy(geminiModel = geminiModel())
                     readiness.value = inspector.inspectReadiness(row)
                     return@launch
                 }
-                val confirmedEndpoint = if (model == WHISPER_MODEL_GEMINI) {
-                    geminiWhisperEndpoint(request.geminiModel)
-                } else plan.endpoint
-                val authorization = WhisperExecutionAuthorization(
-                    plan.target.contentKey, model, confirmedEndpoint,
-                    if (model == WHISPER_MODEL_GEMINI) requireNotNull(confirmedEndpoint).substringAfterLast('/') else model,
-                    plan.cloudUploadConfirmed,
-                )
+                val authorization = plan.executionAuthorization()
                 val result = if (temporary) {
                     graph.whisper.startWithTempMedia(target, plan.wantTranslate, model, plan.forceRegenerate,
                         plan.requestedAtMs, authorization)
@@ -986,7 +968,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     graph.subtitleBindings.bindGeneratedIfOlder(trackId, requestedAt)
                 graph.currentSubtitles.refresh()
                 if (switched) graph.show(R.string.player_switched_to_generated_subtitle)
-                if (translate) translateExisting(row)
+                if (translate) {
+                    val engine = graph.credentials.resolvedWhisperModel()
+                    if (graph.credentials.directBilingual(engine, endpoint(engine))) showChinese(row.queueItemId, true)
+                    else translateExisting(row)
+                }
             }
             WhisperStart.Unavailable -> graph.show(R.string.player_no_audio_for_subtitle)
             is WhisperStart.BackgroundUnavailable -> graph.show(result.message)

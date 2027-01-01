@@ -1,6 +1,11 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import com.nanahoshi.audioplayer.data.AudioProtocol
 import com.nanahoshi.audioplayer.data.ByteSizeFormatter
+import com.nanahoshi.audioplayer.data.WHISPER_MODEL_QWEN
+import com.nanahoshi.audioplayer.data.effectiveWhisperId
+import com.nanahoshi.audioplayer.data.isCloudWhisperModel
+import com.nanahoshi.audioplayer.data.qwenRoute
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -176,7 +181,7 @@ fun SubtitlePrepSheet(
     onRequestLocalNetworkPermission: () -> Unit,
     busy: Boolean = false,
 ) {
-    val stateKey = "${readiness.target.contentKey}#${readiness.target.queueItemId}#$engineId"
+    val stateKey = "${readiness.target.contentKey}#${readiness.target.queueItemId}#$engineId#$endpoint"
     val canOfferTempMedia = readiness.needsLibrarySave && readiness.supportsTempMedia
     var useTempMedia by rememberSaveable(stateKey) { mutableStateOf(true) }
     var librarySaveConfirmed by rememberSaveable(stateKey) { mutableStateOf(true) }
@@ -397,7 +402,7 @@ fun SubtitlePrepSheet(
                     )
                     ConfirmationCheckboxCard(
                         title = stringResource(R.string.subtitle_prep_confirm_cloud_title),
-                        summary = durationLine,
+                        summary = cloudAuthorizationSummary(engineId, endpoint, durationLine),
                         checked = cloudUploadConfirmed,
                         onCheckedChange = { cloudUploadConfirmed = it },
                         containerColor = cloudContainer,
@@ -961,4 +966,17 @@ private fun SubtitlePrepActionBar(
             }
         }
     }
+}
+
+@Composable
+internal fun cloudAuthorizationSummary(engine: String, endpoint: String?, description: String): String {
+    if (!isCloudWhisperModel(engine)) return description
+    val name = effectiveWhisperId(engine, endpoint)
+    val context = when {
+        engine != WHISPER_MODEL_QWEN -> null
+        qwenRoute(endpoint)?.contextAsr == true -> stringResource(R.string.subtitle_qwen_context)
+        qwenRoute(endpoint)?.protocol == AudioProtocol.OMNI -> stringResource(R.string.subtitle_qwen_omni)
+        else -> null
+    }
+    return listOfNotNull(name.takeIf { it.isNotEmpty() }, description, context).joinToString("\n")
 }

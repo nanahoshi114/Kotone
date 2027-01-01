@@ -190,6 +190,14 @@ interface WhisperDao {
     @Query("UPDATE whisper_jobs SET fingerprint = :fingerprint, localPath = :path WHERE id = :id AND status = 'QUEUED'")
     suspend fun attachFile(id: Long, fingerprint: String, path: String)
 
+    // Only remove the unstarted placeholder when handing a download to its original remote task.
+    @Query("""
+        DELETE FROM whisper_jobs WHERE id = :id AND status = 'QUEUED' AND fingerprint = ''
+            AND localPath IS NULL AND remoteJobId IS NULL AND awaitDownloadId IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM subtitle_publications WHERE whisperJobId = :id)
+    """)
+    suspend fun discardWaitingPlaceholder(id: Long): Int
+
     @Query(
         """
         UPDATE whisper_jobs

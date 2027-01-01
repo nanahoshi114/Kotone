@@ -64,7 +64,7 @@ class WhisperCenter internal constructor(
     internal val progress: TaskProgressCenter = translator.progress,
     http: OkHttpClient = HttpRoots.shared,
     internal val workContextResolver: WorkContextResolver? = null,
-    cache: CacheStore? = null,
+    internal val cache: CacheStore? = null,
     internal val tempMedia: TempMediaStore? = null,
     private val onMessage: (String) -> Unit = {},
 ) {
@@ -73,6 +73,8 @@ class WhisperCenter internal constructor(
     internal val client = WhisperClient(credentials, calls, http)
     internal val geminiTranscriber = GeminiAudioTranscriber(appContext, calls, http, cache)
     internal val qwenFile = QwenFileTranscriber(calls, http)
+    internal val qwenAudio = QwenAudioProtocol(calls, http)
+    internal val qwenProgress = QwenCheckpoints(File(appContext.noBackupFilesDir, "qwen-subtitle-progress"))
     internal val transcriber = OfflineWhisperTranscriber(appContext)
     internal val taskLock = Mutex()
     internal val workerLock = Mutex()
@@ -103,8 +105,10 @@ class WhisperCenter internal constructor(
             subtitles.generatedWriteLock.withLock {
                 if (runners.containsKey(id) || translationRunners.containsKey(id)) return
                 val dao = db.whisper()
-                if (dao.deleteFailed(id) > 0) stagingOps.sweepStaged()
-                else dao.dismissTerminal(id, System.currentTimeMillis())
+                if (dao.deleteFailed(id) > 0) {
+                    qwenProgress.remove(id)
+                    stagingOps.sweepStaged()
+                } else dao.dismissTerminal(id, System.currentTimeMillis())
             }
         }
         syncTempMedia()
@@ -145,11 +149,21 @@ class WhisperCenter internal constructor(
                 .distinctUntilChanged().collect { kick.trySend(Unit) }
         }
         scope.launch {
+            var tracked = emptySet<Long>()
             observe().map { jobs -> jobs.map { it.copy(progress = 0f, error = null, translatedAt = null) } }
-                .distinctUntilChanged().collect { kick.trySend(Unit) }
+                .distinctUntilChanged().collect { rows ->
+                    val next = rows.filter { it.model == WHISPER_MODEL_QWEN && it.status != DownloadStatus.DONE }
+                        .mapTo(mutableSetOf()) { it.id }
+                    (tracked - next).forEach { id -> qwenProgress.remove(id) }
+                    tracked = next
+                    kick.trySend(Unit)
+                }
         }
         scope.launch {
             recovery.join()
+            qwenProgress.sweep { id ->
+                db.whisper().get(id)?.let { it.model == WHISPER_MODEL_QWEN && it.status != DownloadStatus.DONE } == true
+            }
             stagingOps.sweepStaged()
         }
     }
@@ -281,7 +295,7 @@ class WhisperCenter internal constructor(
                     tempPreparations.remove(key, reservation)
                     when (result) {
                         WhisperStart.Started -> runForegroundQueue()
-                        WhisperStart.AlreadyDone -> if (translate) {
+                        WhisperStart.AlreadyDone -> if (translate && !credentials.directBilingual(model, authorization.confirmedEndpoint)) {
                             val tempRow = row.copy(trackId = null)
                             val loaded = subtitles.load(tempRow)
                             if (loaded.canTranslate || loaded.cues.isEmpty()) {

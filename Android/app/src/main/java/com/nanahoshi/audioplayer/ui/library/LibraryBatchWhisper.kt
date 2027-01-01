@@ -23,6 +23,7 @@ data class BatchSubtitlePrepSummary(
     val partialSupported: Boolean,
     val engineId: String,
     val titles: List<String>,
+    val endpoint: String? = null,
 )
 
 internal val SubtitlePrepReadiness.blocked get() = !asrEngineReady || !localModelReady ||
@@ -111,16 +112,15 @@ internal class BatchPreviewSlot<T : Any> {
 
 internal class LibraryBatchWhisper(private val graph: AppGraph, context: Context) {
     private val inspector = SubtitleReadinessInspector(graph, context)
-    private class Engine(val id: String, val base: String?, val effective: String?)
+    private data class Engine(val id: String, val base: String?)
     private class Frozen(val root: Long, val engine: Engine, val rows: List<SubtitlePrepReadiness>)
     private val slot = BatchPreviewSlot<Frozen>()
     val summary = slot.summary
 
     private fun engine(): Engine {
         val model = graph.credentials.resolvedWhisperModel()
-        val base = effectiveWhisperBase(model, graph.credentials.whisperBaseUrl(model))
-        return Engine(model, base, if (model == WHISPER_MODEL_GEMINI)
-            geminiWhisperEndpoint(graph.credentials.whisperModelNameInput(model)) else base)
+        val base = graph.credentials.whisperEndpoint(model)
+        return Engine(model, base)
     }
 
     fun dismiss() = slot.dismiss()
@@ -151,7 +151,7 @@ internal class LibraryBatchWhisper(private val graph: AppGraph, context: Context
                 try { inspect(track, active) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
         }
-        slot.publish(job, Frozen(root, config, rows), summarizeBatch(rows, tracks.size, config.id))
+        slot.publish(job, Frozen(root, config, rows), summarizeBatch(rows, tracks.size, config.id).copy(endpoint = config.base))
     }
 
     suspend fun confirm(shown: BatchSubtitlePrepSummary, download: Boolean, cloud: Boolean, mode: DlsiteDownloadMode?): Int? {
@@ -166,12 +166,10 @@ internal class LibraryBatchWhisper(private val graph: AppGraph, context: Context
                     if (id in graph.hiddenEntries.snapshot(batch.root).tracks) return@submitBatch WhisperStart.Unavailable
                     val current = inspect(track, graph.db.whisper().active()) ?: return@submitBatch WhisperStart.Unavailable
                     val live = engine()
-                    if (config.effective != live.effective) return@submitBatch WhisperStart.Unavailable
+                    if (config != live) return@submitBatch WhisperStart.Unavailable
                     val plan = ConfirmedSubtitlePlan(old.target, now, false, false, config.id, config.base,
                         false, cloud, mode?.name, downloadConfirmed = download, approvedOperations = setOf(old.operation))
-                    val auth = WhisperExecutionAuthorization(old.target.contentKey, config.id, config.effective,
-                        if (config.id == WHISPER_MODEL_GEMINI) requireNotNull(config.effective).substringAfterLast('/') else config.id,
-                        cloud)
+                    val auth = plan.executionAuthorization()
                     val row = graph.subtitles.subtitleQueueRow(track)
                     when (subtitleDecision(plan, current, row.executionContentKey(), live.id, live.base)) {
                         SubtitleDecision.LOCAL -> graph.whisper.startIfLocal(row, false, config.id, false, now, auth)

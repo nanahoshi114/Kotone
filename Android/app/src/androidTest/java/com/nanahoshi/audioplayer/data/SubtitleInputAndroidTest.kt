@@ -31,6 +31,14 @@ class SubtitleInputAndroidTest {
     private val row = QueuedTrack(1, 0, null, TrackSource.YOUTUBE, "sample", null, 0,
         null, null, null, null, null, null, null, "abcdefghijk", "audio")
 
+    @Test fun pointWordRetainsSentencePunctuation() {
+        val json = """{"text":"はい、そう。","sentences":[{"text":"はい、そう。","sentence_end":true,
+            "begin_time":0,"end_time":900,"words":[{"text":"はい","begin_time":0,"end_time":400},
+            {"text":"そう","begin_time":400,"end_time":400}]}]}"""
+        val cues = parseQwenAsr(json.reader().buffered(), stream = false, duration = 1000)
+        assertEquals(listOf(GeminiCueItem(0, 900, "はい、そう。")), cues)
+    }
+
     @Test fun preflightAccountsForLivePartial() = runBlocking {
         withIsolatedApp { app ->
             val mib = 1024L * 1024

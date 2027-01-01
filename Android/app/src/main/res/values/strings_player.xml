@@ -51,7 +51,7 @@
     <string name="player_whisper_setup_help">请先在「设置 → 听写和翻译」保存听写设置（线上模型填 API Key，自部署模型填地址和 API Key）。</string>
     <string name="player_got_it">知道了</string>
     <string name="player_download_for_subtitle">生成字幕需要先下载这首歌的音频，是否下载？</string>
-    <string name="player_translate_setup_help">请先在「设置 → 听写和翻译」选择翻译平台并填写 API Key。</string>
+    <string name="player_translate_setup_help">请在「设置 → 听写和翻译」配置翻译平台、API Key 并选择可用模型。</string>
     <string name="player_subtitle_create_failed">无法创建字幕任务，请重试</string>
     <string name="player_no_audio_for_subtitle">这首歌没有可用的音频文件，无法生成字幕</string>
     <string name="player_add_to_library_first">请先加入音频库，再生成字幕</string>
@@ -146,15 +146,15 @@
     <string name="subtitle_prep_audio_needs_download">需先缓存或下载这首音频到本机后生成字幕</string>
     <string name="subtitle_prep_asr_title">听写引擎与模型</string>
     <string name="subtitle_prep_asr_ready">听写引擎与模型已就绪</string>
-    <string name="subtitle_prep_asr_engine_missing">尚未配置可用的听写模型或接口</string>
+    <string name="subtitle_prep_asr_engine_missing">请检查听写配置，云端平台需选择可用模型并保存。</string>
     <string name="subtitle_prep_asr_model_missing">本机离线模型尚未下载，请先下载后再生成</string>
     <string name="subtitle_prep_action_configure_model">前往配置模型</string>
     <string name="subtitle_prep_lan_title">局域网访问权限</string>
     <string name="subtitle_prep_lan_needed">当前听写服务位于局域网或本机，需要授予局域网访问权限</string>
     <string name="subtitle_prep_action_authorize_lan">授权局域网</string>
     <string name="subtitle_prep_translate_title">字幕翻译配置</string>
-    <string name="subtitle_prep_translate_ready">翻译平台已就绪，听写完成后将自动翻译</string>
-    <string name="subtitle_prep_translate_missing">尚未配置翻译平台或 API Key，将无法自动翻译</string>
+    <string name="subtitle_prep_translate_ready">已可生成中文字幕</string>
+    <string name="subtitle_prep_translate_missing">请配置翻译平台和 API Key，并重新选择可用模型。</string>
     <string name="subtitle_prep_action_configure_translate">去配置翻译</string>
     <string name="subtitle_prep_ja_missing_title">Japanese ASMR 音频未就绪</string>
     <string name="subtitle_prep_ja_missing_message">当前篇目尚未完成章节切分或下载原始音频，请先到作品页下载整部作品或按章节切分后再生成字幕。</string>
@@ -433,4 +433,6 @@
     <string name="player_peak_protection">峰值保护</string>
     <string name="player_peak_protection_note">减弱突发的响声，左右声道同步调整。仅支持 16 位双声道 PCM；不支持时，响度增强也会暂停。</string>
     <string name="player_peak_bypassed">当前输出不支持声道处理，峰值保护与响度增强均未生效。</string>
+    <string name="subtitle_qwen_context">将同时发送精简作品资料和上一分片末尾的日文原文。</string>
+    <string name="subtitle_qwen_omni">将同时发送作品背景和最近的字幕作为参考。</string>
 </resources>

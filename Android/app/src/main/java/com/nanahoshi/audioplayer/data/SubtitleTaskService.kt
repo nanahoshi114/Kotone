@@ -37,12 +37,16 @@ internal suspend fun failInterruptedSubtitleWork(db: AppDatabase, taskProgress: 
         val pendingWhisper = db.whisper().pendingWork()
         val interrupted = pendingWhisper.filter {
             it.status == DownloadStatus.RUNNING &&
-                (it.model == WHISPER_MODEL_GEMINI || (it.model == WHISPER_MODEL_QWEN3 && !isResumableQwen3Remote(it)))
+                (it.model == WHISPER_MODEL_GEMINI || (it.model in setOf(WHISPER_MODEL_QWEN, WHISPER_MODEL_QWEN3) &&
+                    !isResumableRemoteWhisper(it)))
         }
         val auto = pendingWhisper.filter { it.translateStatus == TranslateMark.RUNNING }
         val indep = db.translations().active()
         db.whisper().failInterruptedModel(WHISPER_MODEL_QWEN3, SUBTITLE_INTERRUPTED)
         db.whisper().failNonResumableModel(WHISPER_MODEL_GEMINI, SUBTITLE_INTERRUPTED)
+        interrupted.filter { it.model == WHISPER_MODEL_QWEN }.forEach {
+            db.whisper().fail(it.id, SUBTITLE_INTERRUPTED)
+        }
         db.whisper().failInterruptedTranslations(SUBTITLE_INTERRUPTED)
         db.translations().failInterrupted(SUBTITLE_INTERRUPTED)
         Triple(interrupted, auto, indep)

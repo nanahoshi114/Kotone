@@ -28,17 +28,17 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     internal fun verify(
         row: QueuedTrack, model: String, authorization: WhisperExecutionAuthorization?,
     ): String? {
-        val live = if (authorization != null && model == WHISPER_MODEL_GEMINI) {
-            geminiWhisperEndpoint(center.credentials.whisperModelNameInput(model))
-                ?: throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
-        } else requestEndpoint(model)
+        val live = requestEndpoint(model)
+        if (isCloudWhisperModel(model) && !center.credentials.hasWhisper(model)) {
+            throw UserFacingException(TextRef.Res(R.string.catalog_reselect))
+        }
         if (authorization == null) {
             if (!isOnDeviceWhisperModel(model) && (isCloudWhisperModel(model) || !isLocalNetworkAddress(live))) {
                 throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
             }
             return live
         }
-        val effective = if (model == WHISPER_MODEL_GEMINI) live.orEmpty().substringAfterLast('/') else model
+        val effective = effectiveWhisperId(model, live)
         if (model != center.credentials.resolvedWhisperModel() ||
             !authorization.permits(row.executionContentKey(), model, live, effective) ||
             (!isOnDeviceWhisperModel(model) && !center.credentials.hasWhisper(model))
@@ -102,7 +102,11 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         authorization: WhisperExecutionAuthorization?,
     ): WhisperStart = center.submitStart(audio = !row.remoteUrl.isJaSplitIdentity()) { submission ->
         val endpoint = verify(row, model, authorization)
-        submission.verifyAuthorization = { verify(row, model, authorization) }
+        requireTranslation(model, endpoint, translate)
+        submission.verifyAuthorization = {
+            verify(row, model, authorization)
+            requireTranslation(model, endpoint, translate)
+        }
         val libraryTrack = downloads.libraryTrack(row)
         val split = row.remoteUrl?.takeIf { it.isJaSplitIdentity() }
             ?: libraryTrack?.remoteUrl?.takeIf { it.isJaSplitIdentity() }
@@ -183,7 +187,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 center.taskLock.withLock {
                     val job = db.whisper().get(id)?.takeIf {
                         it.status == DownloadStatus.FAILED &&
-                            (it.model != WHISPER_MODEL_QWEN3 || (requested?.status == DownloadStatus.FAILED &&
+                            (it.model !in setOf(WHISPER_MODEL_QWEN3, WHISPER_MODEL_QWEN, WHISPER_MODEL_GEMINI) || (requested?.status == DownloadStatus.FAILED &&
                                 requested.remoteJobId == it.remoteJobId && requested.createdAt == it.createdAt))
                     }
                         ?: return@withLock TextRef.Res(R.string.whisper_prepare_failed)
@@ -247,7 +251,18 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
 
     private suspend fun retryLocked(job: WhisperJobEntity, dlsiteMode: DlsiteDownloadMode, submission: WhisperCenter.Submission): Boolean {
         requireRetryAvailable(job)
-        if (isResumableQwen3Remote(job)) return retryQwen3RemoteLocked(job, submission)
+        if (isResumableRemoteWhisper(job)) return retryRemoteLocked(job, submission)
+        val engine = knownWhisperModel(job.model) ?: return false
+        submission.verifyAuthorization = {
+            if (isCloudWhisperModel(engine)) {
+                if (center.credentials.resolvedWhisperModel() != engine ||
+                    !sameWhisperEndpoint(job.endpoint, requestEndpoint(engine), engine)
+                ) throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
+                if (!center.credentials.hasWhisper(engine)) throw UserFacingException(TextRef.Res(R.string.catalog_reselect))
+            }
+            requireTranslation(engine, job.endpoint, job.skipTranslate == false)
+        }
+        submission.verifyAuthorization()
         val path = job.localPath
         val store = center.tempMedia
         if (store != null && path != null && store.isTempMediaPath(path)) {
@@ -306,6 +321,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 center.stagingOps.sweepStaged()
             }
         }
+        verifyCheckpoint(job, job.fingerprint, beforeDownload = true)
         val oldDownload = job.awaitDownloadId?.let { db.downloads().get(it) } ?: center.matcher.relatedDownload(job)
         val selectedTrack = job.trackId?.let { db.tracks().getById(it) }
             ?: db.dlsiteOriginals().let { originals ->
@@ -343,20 +359,23 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         }
     }
 
-    private suspend fun retryQwen3RemoteLocked(
+    private suspend fun retryRemoteLocked(
         job: WhisperJobEntity,
         submission: WhisperCenter.Submission,
     ): Boolean {
         val remoteId = job.remoteJobId?.takeIf { it.isNotBlank() } ?: return false
-        if (decodeQwen3RemoteJob(remoteId) == null) return false
+        val engine = job.model ?: return false
+        if (engine == WHISPER_MODEL_QWEN3 && decodeQwen3RemoteJob(remoteId) == null) return false
         val fingerprint = job.fingerprint.takeIf { it.isNotBlank() } ?: return false
         val now = System.currentTimeMillis()
         val submittedAt = job.remoteSubmittedAt?.takeIf { it in 1L..now } ?: return false
         val endpoint = job.endpoint?.takeIf { it.isNotBlank() } ?: return false
-        val (configuredEndpoint, token) = center.credentials.whisperCredentials(WHISPER_MODEL_QWEN3)
-        if (configuredEndpoint.isNullOrBlank() ||
-            configuredEndpoint != canonicalWhisperEndpoint(endpoint, WHISPER_MODEL_QWEN3)
-        ) throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
+        val (configuredEndpoint, token) = center.credentials.whisperCredentials(engine)
+        val matches = if (engine == WHISPER_MODEL_QWEN) {
+            val route = qwenRoute(endpoint)
+            route?.protocol == AudioProtocol.FILE && route.base == qwenRoute(configuredEndpoint)?.base
+        } else configuredEndpoint != null && configuredEndpoint == canonicalWhisperEndpoint(endpoint, engine)
+        if (!matches) throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
         if (token.isNullOrBlank()) throw UserFacingException(TextRef.Res(R.string.whisper_error_missing_key))
         val local = job.localPath?.takeIf { it.isNotBlank() }?.let(::File)
         if (local != null && local.isFile && sha256(local) != fingerprint) return false
@@ -369,24 +388,73 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 if (current.trackId != job.trackId || current.awaitRemoteUrl != job.awaitRemoteUrl ||
                     current.localPath != job.localPath || current.createdAt != job.createdAt
                 ) return@withTransaction 0
-                val key = job.awaitRemoteUrl
-                if (job.trackId != null && key?.isQualifiedAudioKey() == true) {
-                    val track = db.tracks().getById(job.trackId) ?: return@withTransaction 0
-                    val identity = ContentIdentityResolver(center.appContext, db).resolveTracks(listOf(track))[track.id]
-                    if (identity?.contentKey != key) return@withTransaction 0
-                }
+                if (!matchesRemoteTrack(job)) return@withTransaction 0
                 db.whisper().requeueRemote(
                     id = job.id,
                     fingerprint = fingerprint,
                     remoteJobId = remoteId,
                     remoteSubmittedAt = submittedAt,
-                    model = WHISPER_MODEL_QWEN3,
+                    model = engine,
                     endpoint = endpoint,
                 )
             }
             if (changed == 0) return@enqueueTranscription null
             center.progress.reset(TaskKey(TaskKind.WHISPER, job.id))
             job.id
+        }
+    }
+
+    private suspend fun matchesRemoteTrack(job: WhisperJobEntity): Boolean {
+        val key = job.awaitRemoteUrl
+        if (job.trackId == null || key?.isQualifiedAudioKey() != true) return true
+        val track = db.tracks().getById(job.trackId) ?: return false
+        val identity = ContentIdentityResolver(center.appContext, db).resolveTracks(listOf(track))[track.id]
+        return identity?.contentKey == key
+    }
+
+    // Called under taskLock. A player request without a local copy could not look up
+    // the failed task by digest until now. Do not turn a lost poll into a new upload.
+    internal suspend fun attachDownloadedFile(job: WhisperJobEntity, fingerprint: String, path: String) {
+        val dao = db.whisper()
+        verifyCheckpoint(job, fingerprint)
+        if (job.model != WHISPER_MODEL_QWEN || job.forceRegenerate == true ||
+            qwenRoute(job.endpoint)?.protocol != AudioProtocol.FILE || job.awaitDownloadId == null
+        ) {
+            dao.attachFile(job.id, fingerprint, path)
+            return
+        }
+        center.subtitles.generatedWriteLock.withLock {
+            val resumedId = db.withTransaction {
+                val waiting = dao.get(job.id) ?: return@withTransaction null
+                if (waiting.status != DownloadStatus.QUEUED || waiting.fingerprint.isNotEmpty() ||
+                    waiting.awaitDownloadId != job.awaitDownloadId
+                ) return@withTransaction null
+                val prior = dao.forFingerprint(fingerprint).lastOrNull {
+                    it.status == DownloadStatus.FAILED && it.model == job.model && it.forceRegenerate != true &&
+                        it.trackId == job.trackId && it.awaitRemoteUrl == job.awaitRemoteUrl &&
+                        sameWhisperEndpoint(it.endpoint, job.endpoint, job.model) && isResumableRemoteWhisper(it)
+                }
+                if (prior == null) {
+                    dao.attachFile(job.id, fingerprint, path)
+                    return@withTransaction null
+                }
+                val at = prior.remoteSubmittedAt
+                if (prior.skipTranslate != job.skipTranslate || at == null || at !in 1L..System.currentTimeMillis() ||
+                    !matchesRemoteTrack(prior) || center.runners.containsKey(prior.id) ||
+                    center.translationRunners.containsKey(prior.id)
+                ) throw UserFacingException(TextRef.Res(R.string.qwen_resume_mismatch))
+
+                // Roll back both changes if either row has been claimed or cancelled.
+                if (dao.discardWaitingPlaceholder(job.id) != 1 || dao.requeueRemote(
+                        prior.id, fingerprint, checkNotNull(prior.remoteJobId), at,
+                        WHISPER_MODEL_QWEN, checkNotNull(prior.endpoint), job.createdAt ?: System.currentTimeMillis(),
+                    ) != 1
+                ) throw UserFacingException(TextRef.Res(R.string.qwen_resume_mismatch))
+                dao.setAwaitDownload(prior.id, job.awaitDownloadId, job.awaitFileKey)
+                dao.attachFile(prior.id, fingerprint, path)
+                prior.id
+            }
+            if (resumedId != null) center.progress.reset(TaskKey(TaskKind.WHISPER, resumedId))
         }
     }
 
@@ -408,6 +476,23 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         }
     }
 
+    // Validate the proposed parameters before changing the failed row. A mismatched
+    // player request must not destroy the original task's ability to resume.
+    private fun verifyCheckpoint(job: WhisperJobEntity, fingerprint: String, beforeDownload: Boolean = false) {
+        if (job.model != WHISPER_MODEL_QWEN || !center.qwenProgress.exists(job.id)) return
+        val route = qwenRoute(job.endpoint)
+        if (route == null || route.protocol == AudioProtocol.FILE) {
+            throw UserFacingException(TextRef.Res(R.string.qwen_resume_mismatch))
+        }
+        try {
+            val expected = center.qwenRunIdentity(route, fingerprint, job.skipTranslate)
+            if (beforeDownload) center.qwenProgress.verifyBeforeDownload(job.id, expected)
+            else center.qwenProgress.read(job.id, expected)
+        } catch (error: WhisperException) {
+            throw UserFacingException(error.userText)
+        }
+    }
+
     private suspend fun requeueWithFile(
         job: WhisperJobEntity,
         fingerprint: String,
@@ -417,6 +502,10 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         createdAt: Long = System.currentTimeMillis(),
     ): Boolean = submission.enqueueTranscription {
         if (retry) requireRetryAvailable(job, fingerprint)
+        if (job.model == WHISPER_MODEL_QWEN && job.fingerprint.isNotEmpty() && job.fingerprint != fingerprint) {
+            throw UserFacingException(TextRef.Res(R.string.qwen_resume_mismatch))
+        }
+        verifyCheckpoint(job, fingerprint)
         val changed = db.whisper().requeueWithFile(
             job.id, job.title, fingerprint, job.trackId, path,
             job.awaitRemoteUrl, job.endpoint, job.skipTranslate, job.model, createdAt,
@@ -441,7 +530,11 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         requestedAt: Long,
     ): WhisperStart {
         val endpoint = verify(row, model, authorization)
-        submission.verifyAuthorization = { verify(row, model, authorization) }
+        requireTranslation(model, endpoint, !skipTranslate)
+        submission.verifyAuthorization = {
+            verify(row, model, authorization)
+            requireTranslation(model, endpoint, !skipTranslate)
+        }
         if (!file.isFile) return WhisperStart.Unavailable
         center.missingOfflineModel(model)?.let { return WhisperStart.NeedModelDownload(it) }
         if (trackId != null && db.whisper().activeForTrack(trackId) != null) return WhisperStart.AlreadyRunning
@@ -457,7 +550,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         }
         val latestDone = prior.lastOrNull { it.status == DownloadStatus.DONE }
         if (!forceRegenerate && latestDone != null) {
-            val requireBilingual = model == WHISPER_MODEL_GEMINI && !skipTranslate && center.credentials.whisperGeminiBilingual()
+            val requireBilingual = !skipTranslate && center.credentials.directBilingual(model, endpoint)
             val reuseResult = subtitles.generatedWriteLock.withLock {
                 val refreshed = db.whisper().forFingerprint(fingerprint).lastOrNull { it.status == DownloadStatus.DONE }
                     ?: return@withLock null
@@ -490,6 +583,10 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         }
         if (failed != null && !forceRegenerate && failed.forceRegenerate != true) {
             if (center.runners.containsKey(failed.id) || center.translationRunners.containsKey(failed.id)) return WhisperStart.AlreadyRunning
+            if (failed.model == WHISPER_MODEL_QWEN && isResumableRemoteWhisper(failed)) {
+                if (failed.skipTranslate != skipTranslate) return WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.qwen_resume_mismatch))
+                return if (retryRemoteLocked(failed, submission)) WhisperStart.Started else WhisperStart.Unavailable
+            }
             val requeued = requeueWithFile(
                 failed.copy(title = title, trackId = trackId ?: failed.trackId, awaitRemoteUrl = remoteUrl ?: failed.awaitRemoteUrl,
                     endpoint = endpoint, skipTranslate = skipTranslate, model = model),
@@ -566,13 +663,13 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         return job.localPath == path
     }
 
-    private fun requestEndpoint(model: String): String? =
-        if (model == WHISPER_MODEL_GEMINI) {
-            geminiWhisperEndpoint(center.credentials.whisperModelNameInput(WHISPER_MODEL_GEMINI))
-                ?: throw UserFacingException(TextRef.Res(R.string.whisper_error_invalid_model))
-        } else {
-            effectiveWhisperBase(model, center.credentials.whisperBaseUrl(model))
+    private fun requestEndpoint(model: String): String? = center.credentials.whisperEndpoint(model)
+
+    private fun requireTranslation(engine: String, endpoint: String?, translate: Boolean) {
+        if (translate && !center.credentials.directBilingual(engine, endpoint) && !center.credentials.hasTranslate()) {
+            throw UserFacingException(TextRef.Res(R.string.translate_config_required))
         }
+    }
 
     private fun waiting(
         title: String,

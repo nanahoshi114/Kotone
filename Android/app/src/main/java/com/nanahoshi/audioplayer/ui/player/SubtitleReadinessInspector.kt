@@ -44,17 +44,17 @@ internal class SubtitleReadinessInspector(private val graph: AppGraph, private v
         }
         val model = graph.credentials.resolvedWhisperModel()
         val device = isOnDeviceWhisperModel(model)
-        val base = effectiveWhisperBase(model, graph.credentials.whisperBaseUrl(model))
+        val base = graph.credentials.whisperEndpoint(model)
         val lan = isLocalNetworkAddress(base)
-        val engineReady = device || (graph.credentials.hasWhisper(model) &&
-            (model != WHISPER_MODEL_GEMINI || geminiWhisperEndpoint(graph.credentials.whisperModelNameInput(model)) != null))
+        val engineReady = device || graph.credentials.hasWhisper(model)
+        val translationReady = graph.credentials.directBilingual(model, base) || graph.credentials.hasTranslate()
         val duration = row.durationMs.takeIf { it > 0 } ?: saved?.durationMs?.takeIf { it > 0 }
             ?: graph.player.state.value.takeIf { it.queueItemId == row.queueItemId }?.durationMs ?: 0L
         inspectReadiness(SubtitlePrepFacts(
             target, audio, saved != null, engineReady, !device || graph.whisper.missingOfflineModel(model) == null,
             lan && Build.VERSION.SDK_INT >= 37 &&
                 app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED,
-            graph.credentials.hasTranslate(), isCloudWhisperModel(model) || (!device && !lan && base != null),
+            translationReady, isCloudWhisperModel(model) || (!device && !lan && base != null),
             duration, !audio && (split || original), reason?.let { app.getString(it) },
             supportsTempMedia = !audio && saved == null && reason == null && when (row.source) {
                 TrackSource.ASMR, TrackSource.BILIBILI, TrackSource.YOUTUBE -> true
