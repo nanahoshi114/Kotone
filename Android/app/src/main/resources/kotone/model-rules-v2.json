@@ -1,0 +1,274 @@
+{
+  "schema": 2,
+  "version": 5,
+  "defaults": {
+    "QWEN": {
+      "translation": "qwen3.8-flash", "whisper": "qwen-audio-3.1-asr-flash-filetrans",
+      "thinking": false, "effort": "medium", "efforts": ["low", "medium", "xhigh"],
+      "minOutputTokens": 8192, "minReasoningTokens": 8192
+    },
+    "GOOGLE": {
+      "translation": "gemini-3.8-flash", "whisper": "gemini-3.8-flash",
+      "thinking": false, "effort": "medium", "efforts": ["low", "medium", "high"],
+      "minOutputTokens": 8192, "minWhisperTokens": 16384, "minReasoningTokens": 8192,
+      "aliases": {"gemini-2.5-pro": "gemini-3.8-flash", "gemini-2.5-flash": "gemini-3.5-flash-lite"},
+      "geminiThinking": {
+        "budgetPrefixes": {"gemini-2.5-": 0, "gemini-2.5-pro": 1024},
+        "budgets": {"low": 1024, "medium": 8192, "high": 24576},
+        "offLevel": "low"
+      }
+    },
+    "DEEPSEEK": {
+      "translation": "deepseek-flash",
+      "thinking": false, "effort": "high", "efforts": ["high", "max"],
+      "minOutputTokens": 8192, "minReasoningTokens": 8192
+    }
+  },
+  "audioDefaults": {
+    "fileMaxBytes": 1073741824,
+    "gemini": {"targetMs": 600000, "windowMs": 30000, "tailMs": 60000, "bilingualMs": 360000, "maxFileBytes": 2147483648, "directMaxBytes": 16777216},
+    "short": {"maxMs": 300000, "targetMs": 195000, "windowMs": 12000, "tailMs": 12000, "maxRequestBytes": 10000000},
+    "omni": {"maxMs": 150000, "targetMs": 120000, "bilingualMs": 120000, "windowMs": 12000, "tailMs": 12000, "maxRequestBytes": 10000000}
+  },
+  "legacy": {
+    "googleAliases": {"gemini-2.5-pro": "gemini-3.8-flash", "gemini-2.5-flash": "gemini-3.5-flash-lite"},
+    "file": "qwen-audio-3.1-asr-flash-filetrans",
+    "context": "qwen-audio-4-asr",
+    "fixedWords": "qwen-audio-3.1-asr-flash",
+    "routes": {
+      "FILE": ["qwen-audio-3.1-asr-flash-filetrans", "qwen-audio-3.0-asr-flash-filetrans"],
+      "SHORT": ["qwen-audio-4-asr", "qwen-audio-3.1-asr-flash", "qwen-audio-3.0-asr-flash"],
+      "OMNI": ["qwen3.8-omni-flash", "qwen3.5-omni-plus", "qwen3.5-omni-flash", "qwen3-omni-flash"]
+    },
+    "thinking": {
+      "qwen3.8-omni-flash": {"enabled": true, "effort": "xhigh"},
+      "qwen3-omni-flash": {"enabled": false}
+    }
+  },
+  "recommendations": {
+    "GOOGLE": {
+      "whisper": ["gemini-4-hydrogen", "gemini-helium"],
+      "translation": ["gemini-4-hydrogen", "gemini-helium"]
+    },
+    "QWEN": {
+      "whisper": ["qwen-audio-4-asr", "qwen-audio-3.1-asr-flash-filetrans", "qwen3.8-omni-flash"],
+      "translation": ["qwen4-max", "deepseek-v4.1-flash-1214"]
+    }
+  },
+  "models": [
+    {
+      "service": "GOOGLE",
+      "ids": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-4-carbon", "gemini-4-neon"],
+      "language": true, "audio": "GEMINI",
+      "controls": {"thinking": "SWITCH", "efforts": ["low", "medium", "high"]}
+    },
+    {
+      "service": "GOOGLE", "ids": ["gemini-4-hydrogen"],
+      "language": true, "audio": "GEMINI",
+      "controls": {"thinking": "SWITCH", "efforts": ["low", "medium", "high", "xhigh"]}
+    },
+    {
+      "service": "GOOGLE", "ids": ["gemini-helium"],
+      "language": true, "audio": "GEMINI",
+      "controls": {"thinking": "SWITCH", "efforts": ["minimal", "low", "medium", "high", "xhigh"]}
+    },
+    {
+      "service": "DEEPSEEK", "ids": ["deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash"],
+      "language": true,
+      "controls": {"thinking": "SWITCH", "efforts": ["high", "max"], "zeroTemperature": true}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen4-max"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "high", "xhigh"]}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.8-max", "qwen3.8-plus", "qwen3.8-flash", "qwen3.8-max-0902"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "medium", "xhigh"], "jsonSchema": true, "zeroTemperature": true}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.6-flash", "qwen3.6-flash-2026-04-16"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "medium", "xhigh"]}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.7-max-preview", "qwen3.7-max-2026-05-17"],
+      "language": true, "controls": {"thinking": "ALWAYS"}
+    },
+    {
+      "service": "QWEN",
+      "ids": [
+        "qwen3.7-max", "qwen3.7-max-2026-05-20", "qwen3.7-max-2026-06-08", "qwen3.7-plus",
+        "qwen3.7-plus-2026-05-26", "qwen3.7-flash", "qwen3.7-flash-2026-07-15"
+      ],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.6-plus", "qwen3.6-plus-2026-04-02"],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.5-plus", "qwen3.5-flash"],
+      "language": true, "controls": {"thinking": "SWITCH", "jsonSchema": true, "zeroTemperature": true}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.5-plus-2026-02-15", "qwen3.5-plus-2026-04-20", "qwen3.5-flash-2026-02-23"],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-plus", "qwen-flash"],
+      "language": true, "controls": {"thinking": "SWITCH", "zeroTemperature": true}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-plus-latest", "qwen-plus-2025-04-28", "qwen-plus-2025-07-14", "qwen-plus-2025-12-01", "qwen-flash-2025-07-28"],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-max"],
+      "language": true, "controls": {"thinking": "NONE", "zeroTemperature": true}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-plus-2025-01-25", "qwen-long", "qwen3-coder-flash", "qwen3-coder-flash-2025-07-28"],
+      "language": true, "controls": {"thinking": "NONE"}
+    },
+    {
+      "service": "QWEN",
+      "ids": [
+        "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214", "deepseek-v4-pro-0813",
+        "deepseek-v4-flash-0731"
+      ],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["deepseek-v4-pro", "vanchin/deepseek-v4-pro", "vanchin/deepseek-v4-pro-0813"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["vanchin/deepseek-v4.1-flash", "vanchin/deepseek-v4.1-flash-1017", "vanchin/deepseek-v4.1-flash-1214"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["siliconflow/deepseek-v3.2", "siliconflow/deepseek-v3.1-terminus"],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["siliconflow/deepseek-r1-0528", "vanchin/deepseek-r1"],
+      "language": true, "controls": {"thinking": "ALWAYS"}
+    },
+    {
+      "service": "QWEN", "ids": ["siliconflow/deepseek-v3-0324", "vanchin/deepseek-v3"],
+      "language": true, "controls": {"thinking": "NONE"}
+    },
+    {
+      "service": "QWEN", "ids": ["glm-5.4", "glm-5.3", "glm-5.3-prime", "ZHIPU/GLM-5.4", "ZHIPU/GLM-5.3", "ZHIPU/GLM-5.3-Flash", "ZHIPU/GLM-5.3-FlashX"],
+      "language": true, "controls": {"thinking": "ALWAYS", "efforts": ["low", "high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["glm-5.2", "glm-5.2-fast-preview"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["glm-5.1", "glm-5"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["minimal", "low", "medium", "high", "xhigh"]}
+    },
+    {
+      "service": "QWEN", "ids": ["ZHIPU/GLM-5.2"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["ZHIPU/GLM-5.1", "ZHIPU/GLM-5"],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["kimi-k3.1-pro"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "medium", "high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["kimi-k3"],
+      "language": true, "controls": {"thinking": "SWITCH", "efforts": ["low", "high", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["kimi-k3.1-pro-prime", "kimi-k2.6", "kimi-k2.5", "kimi/kimi-k2.6"],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["kimi/kimi-k3.1-pro", "kimi/kimi-k3.1-pro-highspeed", "kimi/kimi-k3"],
+      "language": true, "controls": {"thinking": "ALWAYS", "efforts": ["max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["kimi-k2.7-code", "kimi/kimi-k2.7-code", "kimi/kimi-k2.7-code-highspeed"],
+      "language": true, "controls": {"thinking": "ALWAYS"}
+    },
+    {
+      "service": "QWEN", "ids": ["MiniMax/MiniMax-M4", "MiniMax-M4", "MiniMax/MiniMax-M3.1-Flash"],
+      "language": true, "controls": {"thinking": "ALWAYS", "efforts": ["low", "medium", "high", "xhigh", "max"]}
+    },
+    {
+      "service": "QWEN", "ids": ["MiniMax/MiniMax-M3"],
+      "language": true, "controls": {"thinking": "SWITCH", "thinkingProtocol": "ADAPTIVE_SPLIT"}
+    },
+    {
+      "service": "QWEN", "ids": ["MiniMax-M2.5", "MiniMax/MiniMax-M2.7", "MiniMax/MiniMax-M2.5", "MiniMax/MiniMax-M2.1"],
+      "language": true, "controls": {"thinking": "ALWAYS"}
+    },
+    {
+      "service": "QWEN", "ids": ["stepfun/step-5", "stepfun/step-5-preview", "stepfun/step-3.7-flash"],
+      "language": true, "controls": {"thinking": "ALWAYS", "efforts": ["low", "medium", "high"]}
+    },
+    {
+      "service": "QWEN",
+      "ids": [
+        "antdigital/Ling-3.1-flash", "antdigital/ling-3.2-air", "Xing/Xing4.1-Preview",
+        "xiaomi/mimo-v2.6-pro-ultraspeed"
+      ],
+      "language": true, "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["unisound/unisound-u2"], "language": true,
+      "controls": {"thinking": "SWITCH", "thinkingProtocol": "TYPE"}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-audio-4-asr"], "audio": "SHORT", "contextAsr": true
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-audio-3.1-asr-flash"], "audio": "SHORT", "timestampMode": "FIXED_WORDS"
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-audio-3.0-asr-flash"], "audio": "SHORT"
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.5-omni-plus", "qwen3.5-omni-flash"],
+      "audio": "OMNI", "controls": {"thinking": "NONE"},
+      "chunkLimits": {"maxMs": 300000, "targetMs": 195000, "bilingualMs": 150000, "windowMs": 12000, "tailMs": 12000, "maxRequestBytes": 10000000}
+    },
+    {
+      "service": "QWEN",
+      "ids": [
+        "qwen3.5-27b", "qwen3.5-35b-a3b", "qwen3.5-122b-a10b", "qwen3.5-397b-a17b",
+        "qwen3.6-27b", "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.8-2.4t-a95b",
+        "qwen4-35b-a3b", "deepseek-r1-distill-qwen-1.5b"
+      ],
+      "disabled": true
+    },
+    {
+      "service": "QWEN",
+      "ids": ["decision-model", "qwen-deep-research", "qwen-deep-research-2025-12-15", "qwen-doc-turbo"],
+      "disabled": true
+    },
+    {
+      "service": "QWEN", "ids": ["qwen-audio-3.1-asr-flash-filetrans", "qwen-audio-3.0-asr-flash-filetrans"],
+      "audio": "FILE"
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.8-omni-flash"],
+      "audio": "OMNI", "controls": {"thinking": "SWITCH", "efforts": ["low", "medium", "xhigh"], "defaultThinking": true, "defaultEffort": "xhigh"},
+      "chunkLimits": {"maxMs": 300000, "targetMs": 195000, "bilingualMs": 150000, "windowMs": 12000, "tailMs": 12000, "maxRequestBytes": 10000000}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3-omni-flash"],
+      "audio": "OMNI", "controls": {"thinking": "SWITCH"}
+    },
+    {
+      "service": "QWEN", "ids": ["qwen3.5-omni-plus-2026-03-15", "qwen3.5-omni-flash-2026-03-15"],
+      "audio": "OMNI", "controls": {"thinking": "NONE"}
+    }
+  ]
+}
