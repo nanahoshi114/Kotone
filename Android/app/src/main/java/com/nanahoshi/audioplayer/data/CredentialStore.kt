@@ -4,6 +4,7 @@ import com.nanahoshi.audioplayer.youtube.normalizeYouTubeCookie
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 class CredentialStore(context: Context) {
     private val appContext = context.applicationContext
@@ -11,6 +12,17 @@ class CredentialStore(context: Context) {
         appContext.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
 
     internal val secretPrefs: SharedPreferences by lazy { createSecretPreferences(appContext) }
+    private val catalogPrefs by lazy { appContext.getSharedPreferences("model_directory_v1", Context.MODE_PRIVATE) }
+    internal val catalog = ModelCatalog(
+        // Keep v1 evidence readable on upgrade, never overwrite it with v2-only fields.
+        read = { scope -> catalogPrefs.getString("v2:$scope", null) ?: catalogPrefs.getString(scope, null) },
+        write = { scope, data -> catalogPrefs.edit { putString("v2:$scope", data) } },
+        rules = ModelRules(
+            read = { catalogPrefs.getString(RULES_PREF, null) },
+            write = { source -> catalogPrefs.edit { putString(RULES_PREF, source) } },
+            download = { downloadRuleBook() },
+        ),
+    )
     private val biliLock = Any()
     private val whisperLock = Any()
     private val translateLock = Any()
@@ -179,6 +191,12 @@ class CredentialStore(context: Context) {
         secretPrefs.edit().remove(CredentialKeys.KEY_DLSITE_COOKIE).apply()
     }
 
+    internal fun qwenCatalogSnapshot(): Pair<String, String?> = synchronized(whisperLock) {
+        val base = plainPrefs.getString(CredentialKeys.whisperBaseKey(WHISPER_MODEL_QWEN), null)
+        val token = secretPrefs.getString(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN, base), null)
+        requireNotNull(ModelService.whisper(WHISPER_MODEL_QWEN, base)).origin to token
+    }
+
     internal fun qwen3Snapshot(): Pair<String?, String?> = synchronized(whisperLock) {
         val base = plainPrefs.getString(CredentialKeys.whisperBaseKey(WHISPER_MODEL_QWEN3), null)
         val token = secretPrefs.getString(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN3), null)
@@ -198,28 +216,93 @@ class CredentialStore(context: Context) {
         synchronized(whisperLock) {
             migrateWhisper()
             val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-            return secretPrefs.getString(CredentialKeys.whisperTokenKey(id), null)?.trim()?.takeIf { it.isNotEmpty() }
+            val base = plainPrefs.getString(CredentialKeys.whisperBaseKey(id), null)
+            return secretPrefs.getString(CredentialKeys.whisperTokenKey(id, base), null)?.trim()?.takeIf { it.isNotEmpty() }
         }
     }
 
     fun whisperCredentials(model: String? = null): Pair<String?, String?> = synchronized(whisperLock) {
         migrateWhisper()
         val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-        val endpoint = if (id == WHISPER_MODEL_GEMINI) geminiWhisperEndpoint(whisperModelNameInput(id))
-        else effectiveWhisperBase(id, whisperBaseUrl(id))
-        val configured = canonicalWhisperEndpoint(endpoint, id)
-        val token = secretPrefs.getString(CredentialKeys.whisperTokenKey(id), null)?.trim()?.takeIf { it.isNotEmpty() }
-        configured to token
+        val configured = canonicalWhisperEndpoint(whisperEndpoint(id), id)
+        configured to whisperToken(id)
     }
 
-    fun hasWhisper(model: String? = null): Boolean {
-        synchronized(whisperLock) {
-            migrateWhisper()
-            val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-            return whisperToken(id) != null &&
-                (id == WHISPER_MODEL_GEMINI || effectiveWhisperBase(id, whisperBaseUrl(id)) != null)
+    internal fun whisperService(id: String): ModelService? = synchronized(whisperLock) {
+        val saved = whisperBaseUrl(id)
+        // Keys saved before model selection were always issued against DashScope.
+        val base = if (id == WHISPER_MODEL_QWEN && saved == null && whisperToken(id) == null) QWEN_BEIJING else saved
+        ModelService.whisper(id, base)
+    }
+
+    internal fun whisperEndpoint(id: String): String? = synchronized(whisperLock) {
+        when (id) {
+            WHISPER_MODEL_QWEN -> {
+                val name = whisperModelName(id)
+                val base = requireNotNull(whisperService(id)).origin
+                val rule = catalog.rules.current()[ModelService.QWEN, name]
+                val pinned = if (qwenProtocol(name) == null) {
+                    val saved = plainPrefs.getString(CredentialKeys.KEY_QWEN_PROTOCOL, null)
+                    AudioProtocol.entries.firstOrNull { it.name == saved }
+                        ?: rule?.audio?.takeIf { whisperModelNameInput(id).isBlank() } ?: return null
+                } else null
+                val route = QwenRoute(base, name, pinned, rule?.contextAsr == true)
+                qwenRoute(route.endpoint)?.endpoint
+            }
+            WHISPER_MODEL_GEMINI -> geminiWhisperEndpoint(whisperModelName(id))
+            else -> effectiveWhisperBase(id, whisperBaseUrl(id))
         }
     }
+
+    internal fun whisperProfile(id: String): CatalogModel? = synchronized(whisperLock) {
+        val service = whisperService(id) ?: return null
+        val name = whisperModelName(id)
+        catalog.find(service, whisperToken(id), if (id == WHISPER_MODEL_GEMINI) name.removePrefix("models/") else name)
+    }
+
+    fun hasWhisper(model: String? = null): Boolean = synchronized(whisperLock) {
+        val id = knownWhisperModel(model) ?: resolvedWhisperModel()
+        if (whisperToken(id) == null) return false
+        val endpoint = whisperEndpoint(id) ?: return false
+        when (id) {
+            WHISPER_MODEL_QWEN -> whisperProfile(id)?.audio?.let { it == qwenRoute(endpoint)?.protocol } == true
+            WHISPER_MODEL_GEMINI -> whisperProfile(id)?.audio == AudioProtocol.GEMINI
+            else -> true
+        }
+    }
+
+    fun whisperQwenBilingual(): Boolean = whisperBoolean(CredentialKeys.KEY_WHISPER_QWEN_BILINGUAL, true)
+
+    fun saveWhisperQwenBilingual(enabled: Boolean) =
+        saveWhisperBoolean(CredentialKeys.KEY_WHISPER_QWEN_BILINGUAL, enabled)
+
+    internal fun qwenOmniThinking(route: QwenRoute): QwenOmniThinking = synchronized(whisperLock) {
+        if (route.protocol != AudioProtocol.OMNI) return QwenOmniThinking()
+        // Pinned jobs need the queued model and origin, not today's selection.
+        val service = requireNotNull(ModelService.whisper(WHISPER_MODEL_QWEN, route.base))
+        val profile = catalog.find(service, whisperToken(WHISPER_MODEL_QWEN), route.model)
+        val controls = profile?.parameters(service)
+            ?: catalog.rules.current()[service, route.model]?.takeIf { it.audio == AudioProtocol.OMNI }?.controls
+            ?: return QwenOmniThinking()
+        qwenOmniThinking(route.model, controls)
+    }
+
+    internal fun qwenOmniThinking(model: String, controls: ModelControls): QwenOmniThinking = synchronized(whisperLock) {
+        val key = CredentialKeys.qwenThinkingKey(model)
+        val enabled = if (plainPrefs.contains(key)) plainPrefs.getBoolean(key, false) else null
+        QwenOmniThinking.resolve(model, controls, enabled,
+            plainPrefs.getString(CredentialKeys.qwenEffortKey(model), null), catalog.rules.current())
+    }
+
+    internal fun saveQwenOmniThinking(model: String, enabled: Boolean) =
+        saveWhisperBoolean(CredentialKeys.qwenThinkingKey(model), enabled)
+
+    internal fun saveQwenOmniEffort(model: String, effort: String) = synchronized(whisperLock) {
+        plainPrefs.edit { putString(CredentialKeys.qwenEffortKey(model), effort) }
+    }
+
+    internal fun directBilingual(id: String, endpoint: String?): Boolean =
+        directTranslationEnabled(id, endpoint, whisperGeminiBilingual(), whisperQwenBilingual())
 
     fun whisperModel(): String? {
         synchronized(whisperLock) {
@@ -245,39 +328,59 @@ class CredentialStore(context: Context) {
         migrateWhisper()
         val id = knownWhisperModel(model) ?: resolvedWhisperModel()
         val input = whisperModelNameInput(id)
-        if (id == WHISPER_MODEL_GEMINI) input.ifBlank { GEMINI_DEFAULT_MODEL } else input
+        when (id) {
+            WHISPER_MODEL_GEMINI -> input.ifBlank { catalog.rules.current().whisperDefault(ModelService.GOOGLE) }
+            WHISPER_MODEL_QWEN -> input.ifBlank { catalog.rules.current().whisperDefault(ModelService.QWEN) }
+            else -> input
+        }
     }
 
-    fun whisperGeminiBilingual(): Boolean = whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_BILINGUAL, true)
+    fun whisperGeminiBilingual(): Boolean = whisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_BILINGUAL, true)
 
-    fun whisperGeminiThinking(): Boolean = whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_THINKING, false)
+    fun whisperGeminiThinking(controls: ModelControls? = whisperProfile(WHISPER_MODEL_GEMINI)?.controls): Boolean =
+        whisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_THINKING,
+            controls?.defaultThinking ?: catalog.rules.current().defaults(ModelService.GOOGLE).thinking)
 
-    fun whisperGeminiEffort(): String = synchronized(whisperLock) {
-        migrateWhisper()
-        TranslatePlatform.GOOGLE_AI_STUDIO.effortOrDefault(
-            plainPrefs.getString(CredentialKeys.KEY_WHISPER_GEMINI_EFFORT, null),
-        )
-    }
+    fun whisperGeminiEffort(controls: ModelControls? = whisperProfile(WHISPER_MODEL_GEMINI)?.controls): String =
+        synchronized(whisperLock) {
+            migrateWhisper()
+            val saved = plainPrefs.getString(CredentialKeys.KEY_WHISPER_GEMINI_EFFORT, null)
+            val fallback = catalog.rules.current().defaults(ModelService.GOOGLE).effort
+            controls?.effortOrDefault(TranslatePlatform.GOOGLE_AI_STUDIO, saved, fallback)
+                ?: saved?.takeIf { it in knownEfforts && it != "max" } ?: fallback
+        }
 
-    fun whisperGeminiRelaxSafety(): Boolean = whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_RELAX_SAFETY, false)
+    fun whisperGeminiRelaxSafety(): Boolean = whisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_RELAX_SAFETY, false)
 
     fun whisperGeminiSimplifyFillers(): Boolean =
-        whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS, true)
+        whisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS, true)
 
-    fun geminiWhisperConfig(): GeminiWhisperConfig = synchronized(whisperLock) {
+    fun geminiWhisperConfig(queuedModel: String? = null): GeminiWhisperConfig = synchronized(whisperLock) {
         migrateWhisper()
+        // A queued job keeps its model even when the current settings selection changes.
+        val token = whisperToken(WHISPER_MODEL_GEMINI)
+        val model = queuedModel ?: whisperModelName(WHISPER_MODEL_GEMINI)
+        val id = model.removePrefix("models/")
+        val profile = catalog.find(ModelService.GOOGLE, token, id)
+        val rules = catalog.rules.current()
+        val controls = profile?.parameters(ModelService.GOOGLE) ?: rules[ModelService.GOOGLE, id]
+            ?.takeIf { it.audio == AudioProtocol.GEMINI }?.controls
         GeminiWhisperConfig(
-            token = whisperToken(WHISPER_MODEL_GEMINI),
-            model = whisperModelName(WHISPER_MODEL_GEMINI),
+            token = token,
+            model = model,
             bilingual = whisperGeminiBilingual(),
-            thinking = whisperGeminiThinking(),
-            effort = whisperGeminiEffort(),
+            thinking = whisperGeminiThinking(controls) && controls?.thinking == ThinkingMode.SWITCH,
+            effort = whisperGeminiEffort(controls),
+            limits = rules.geminiLimits(id),
+            thinkingPolicy = rules.geminiThinking,
             relaxSafetyFilter = whisperGeminiRelaxSafety(),
             simplifyFillers = whisperGeminiSimplifyFillers(),
+            outputLimit = profile?.outputLimit,
+            supportsThinking = controls?.thinking == ThinkingMode.SWITCH && controls.efforts.isNotEmpty(),
         )
     }
 
-    private fun whisperGeminiBoolean(key: String, default: Boolean): Boolean = synchronized(whisperLock) {
+    private fun whisperBoolean(key: String, default: Boolean): Boolean = synchronized(whisperLock) {
         migrateWhisper()
         plainPrefs.getBoolean(key, default)
     }
@@ -291,17 +394,28 @@ class CredentialStore(context: Context) {
                 edit.apply()
                 return
             }
-            val base = if (known == WHISPER_MODEL_GEMINI) null else normalizeWhisperBase(baseUrl)
+            val base = when (known) {
+                WHISPER_MODEL_GEMINI -> null
+                WHISPER_MODEL_QWEN -> ModelService.whisper(known, baseUrl)?.origin
+                else -> normalizeWhisperBase(baseUrl)
+            }
+            if (known == WHISPER_MODEL_QWEN) {
+                val service = requireNotNull(ModelService.whisper(known, base))
+                val protocol = catalog.find(service, token, modelName.trim())?.audio
+                edit.putString(CredentialKeys.KEY_QWEN_PROTOCOL, protocol?.name)
+            }
             edit.putString(CredentialKeys.whisperBaseKey(known), base)
-            if (known == WHISPER_MODEL_GEMINI) {
+            if (isCloudWhisperModel(known)) {
                 edit.putString(CredentialKeys.whisperModelNameKey(known), modelName.trim().takeIf { it.isNotEmpty() })
             }
             edit.apply()
-            val secret = token.trim()
-            if (secret.isEmpty()) {
-                secretPrefs.edit().remove(CredentialKeys.whisperTokenKey(known)).apply()
-            } else {
-                secretPrefs.edit().putString(CredentialKeys.whisperTokenKey(known), secret).apply()
+            secretPrefs.edit {
+                if (known == WHISPER_MODEL_QWEN) {
+                    val other = if (base == QWEN_BEIJING) QWEN_WHISPER_BASE else QWEN_BEIJING
+                    remove(CredentialKeys.whisperTokenKey(known, other))
+                }
+                val key = CredentialKeys.whisperTokenKey(known, base)
+                if (token.isBlank()) remove(key) else putString(key, token.trim())
             }
         }
     }
@@ -310,33 +424,40 @@ class CredentialStore(context: Context) {
         synchronized(whisperLock) {
             migrateWhisper()
             val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-            plainPrefs.edit().remove(CredentialKeys.whisperBaseKey(id))
-                .remove(CredentialKeys.whisperModelNameKey(id)).apply()
-            secretPrefs.edit().remove(CredentialKeys.whisperTokenKey(id)).apply()
+            plainPrefs.edit {
+                remove(CredentialKeys.whisperBaseKey(id))
+                remove(CredentialKeys.whisperModelNameKey(id))
+                if (id == WHISPER_MODEL_QWEN) remove(CredentialKeys.KEY_QWEN_PROTOCOL)
+            }
+            secretPrefs.edit {
+                remove(CredentialKeys.whisperTokenKey(id))
+                if (id == WHISPER_MODEL_QWEN) remove(CredentialKeys.whisperTokenKey(id, QWEN_BEIJING))
+            }
         }
     }
 
     fun saveWhisperGeminiBilingual(enabled: Boolean) =
-        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_BILINGUAL, enabled)
+        saveWhisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_BILINGUAL, enabled)
 
     fun saveWhisperGeminiThinking(enabled: Boolean) =
-        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_THINKING, enabled)
+        saveWhisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_THINKING, enabled)
 
     fun saveWhisperGeminiEffort(effort: String) {
         synchronized(whisperLock) {
             migrateWhisper()
-            val value = TranslatePlatform.GOOGLE_AI_STUDIO.effortOrDefault(effort)
+            val value = effort.takeIf { it in knownEfforts && it != "max" }
+                ?: catalog.rules.current().defaults(ModelService.GOOGLE).effort
             plainPrefs.edit().putString(CredentialKeys.KEY_WHISPER_GEMINI_EFFORT, value).apply()
         }
     }
 
     fun saveWhisperGeminiRelaxSafety(enabled: Boolean) =
-        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_RELAX_SAFETY, enabled)
+        saveWhisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_RELAX_SAFETY, enabled)
 
     fun saveWhisperGeminiSimplifyFillers(enabled: Boolean) =
-        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS, enabled)
+        saveWhisperBoolean(CredentialKeys.KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS, enabled)
 
-    private fun saveWhisperGeminiBoolean(key: String, value: Boolean) {
+    private fun saveWhisperBoolean(key: String, value: Boolean) {
         synchronized(whisperLock) {
             migrateWhisper()
             plainPrefs.edit().putBoolean(key, value).apply()
@@ -348,11 +469,35 @@ class CredentialStore(context: Context) {
         return translatePlatformOf(plainPrefs.getString(CredentialKeys.KEY_TRANSLATE_PLATFORM, null))
     }
 
-    fun translateBaseUrl(): String = translatePlatform().baseUrl
+    internal fun translationService(platform: TranslatePlatform): ModelService {
+        if (platform == TranslatePlatform.QWEN &&
+            plainPrefs.getString(CredentialKeys.KEY_TRANSLATE_QWEN_SERVICE, null) == ModelService.BEIJING.name
+        ) return ModelService.BEIJING
+        return ModelService.translation(platform)
+    }
+
+    private fun translationKey(platform: TranslatePlatform, service: ModelService) =
+        if (platform == TranslatePlatform.QWEN && service == ModelService.BEIJING)
+            CredentialKeys.KEY_TRANSLATE_QWEN_BEIJING_TOKEN else CredentialKeys.translateTokenKey(platform)
+
+    // Read-only, including when called by diagnostics before legacy preferences are migrated.
+    internal fun translationAuthSnapshot(platform: TranslatePlatform): Pair<ModelService, String?> = synchronized(translateLock) {
+        val service = translationService(platform)
+        val key = secretPrefs.getString(translationKey(platform, service), null)?.trim()?.takeIf { it.isNotEmpty() }
+        service to key
+    }
+
+    fun translateBaseUrl(): String {
+        val platform = translatePlatform()
+        return translationBase(platform, translationService(platform))
+    }
+
+    private fun translationBase(platform: TranslatePlatform, service: ModelService) =
+        if (service == ModelService.BEIJING) "$QWEN_BEIJING/compatible-mode/v1" else platform.baseUrl
 
     fun translateToken(platform: TranslatePlatform = translatePlatform()): String? {
         migrateTranslate()
-        return secretPrefs.getString(CredentialKeys.translateTokenKey(platform), null)?.trim()?.takeIf { it.isNotEmpty() }
+        return translationAuthSnapshot(platform).second
     }
 
     fun translateModelInput(platform: TranslatePlatform = translatePlatform()): String {
@@ -362,19 +507,38 @@ class CredentialStore(context: Context) {
 
     fun translateModel(platform: TranslatePlatform = translatePlatform()): String {
         val saved = translateModelInput(platform)
-        return saved.ifEmpty { platform.defaultModel }
+        return saved.ifEmpty { catalog.rules.current().defaults(ModelService.translation(platform)).translation }
     }
 
-    fun hasTranslate(): Boolean = translateToken() != null
+    internal fun translationProfile(platform: TranslatePlatform): CatalogModel? {
+        val name = translateModel(platform)
+        val (service, token) = translationAuthSnapshot(platform)
+        return translationProfile(service, token, name)
+    }
+
+    private fun translationProfile(service: ModelService, token: String?, name: String): CatalogModel? =
+        catalog.find(service, token, if (service == ModelService.GOOGLE) name.removePrefix("models/") else name)
+            ?.takeIf { it.language }
+
+    fun hasTranslate(): Boolean = synchronized(translateLock) { translationProfile(translatePlatform()) != null }
 
     fun translateThinking(): Boolean {
-        migrateTranslate()
-        return plainPrefs.getBoolean(CredentialKeys.KEY_TRANSLATE_THINKING, false)
+        val platform = translatePlatform()
+        val service = ModelService.translation(platform)
+        return translateThinking(translationProfile(platform)?.parameters(service), service)
     }
+
+    private fun translateThinking(controls: ModelControls?, service: ModelService) =
+        plainPrefs.getBoolean(CredentialKeys.KEY_TRANSLATE_THINKING,
+            controls?.defaultThinking ?: catalog.rules.current().defaults(service).thinking)
 
     fun translateEffort(platform: TranslatePlatform = translatePlatform()): String {
         migrateTranslate()
-        return platform.effortOrDefault(plainPrefs.getString(CredentialKeys.translateEffortKey(platform), null))
+        val raw = plainPrefs.getString(CredentialKeys.translateEffortKey(platform), null)
+        val service = ModelService.translation(platform)
+        val defaults = catalog.rules.current().defaults(service)
+        return translationProfile(platform)?.parameters(service)?.effortOrDefault(platform, raw, defaults.effort)
+            ?: raw?.takeIf { it in defaults.efforts } ?: defaults.effort
     }
 
     fun translateAutoPolish(): Boolean {
@@ -410,32 +574,52 @@ class CredentialStore(context: Context) {
     fun translateConfig(): TranslateConfig = synchronized(translateLock) {
         migrateTranslate()
         val platform = translatePlatform()
+        val (service, token) = translationAuthSnapshot(platform)
+        val name = translateModel(platform)
+        val profile = translationProfile(service, token, name)
+        val controls = profile?.parameters(service) ?: ModelControls()
+        val defaults = catalog.rules.current().defaults(service)
+        val effort = controls.effortOrDefault(platform,
+            plainPrefs.getString(CredentialKeys.translateEffortKey(platform), null), defaults.effort)
         TranslateConfig(
             platform = platform,
-            baseUrl = platform.baseUrl,
-            token = translateToken(platform),
-            model = translateModel(platform),
-            thinking = translateThinking(),
-            effort = translateEffort(platform),
+            baseUrl = translationBase(platform, service),
+            token = token.takeIf { profile != null },
+            model = profile?.id ?: name,
+            thinking = controls.thinking == ThinkingMode.ALWAYS ||
+                (controls.thinking == ThinkingMode.SWITCH && translateThinking(controls, service)),
+            geminiThinking = defaults.geminiThinking,
+            effort = effort,
+            supportsEffort = effort in controls.efforts,
+            outputLimit = profile?.outputLimit,
+            supportsThinking = controls.thinking in setOf(ThinkingMode.SWITCH, ThinkingMode.ALWAYS) &&
+                (platform != TranslatePlatform.GOOGLE_AI_STUDIO || controls.efforts.isNotEmpty()),
+            controls = controls,
             relaxSafetyFilter = platform == TranslatePlatform.GOOGLE_AI_STUDIO && translateGoogleRelaxSafety(),
         )
     }
 
-    fun saveTranslate(platform: TranslatePlatform, token: String, model: String) {
+    fun saveTranslate(platform: TranslatePlatform, token: String, model: String) =
+        saveTranslate(platform, token, model, translationService(platform))
+
+    internal fun saveTranslate(platform: TranslatePlatform, token: String, model: String, service: ModelService) {
+        require(service == ModelService.translation(platform) ||
+            (platform == TranslatePlatform.QWEN && service == ModelService.BEIJING))
         synchronized(translateLock) {
             migrateTranslate()
-            plainPrefs.edit().putString(CredentialKeys.KEY_TRANSLATE_PLATFORM, platform.name).apply()
-            val secret = token.trim()
-            if (secret.isEmpty()) {
-                secretPrefs.edit().remove(CredentialKeys.translateTokenKey(platform)).apply()
-            } else {
-                secretPrefs.edit().putString(CredentialKeys.translateTokenKey(platform), secret).apply()
+            plainPrefs.edit {
+                putString(CredentialKeys.KEY_TRANSLATE_PLATFORM, platform.name)
+                if (platform == TranslatePlatform.QWEN) putString(CredentialKeys.KEY_TRANSLATE_QWEN_SERVICE, service.name)
+                val name = CredentialKeys.translateModelKey(platform)
+                if (model.isBlank()) remove(name) else putString(name, model.trim())
             }
-            val name = model.trim()
-            if (name.isEmpty()) {
-                plainPrefs.edit().remove(CredentialKeys.translateModelKey(platform)).apply()
-            } else {
-                plainPrefs.edit().putString(CredentialKeys.translateModelKey(platform), name).apply()
+            secretPrefs.edit {
+                if (platform == TranslatePlatform.QWEN) {
+                    val other = if (service == ModelService.BEIJING) ModelService.QWEN else ModelService.BEIJING
+                    remove(translationKey(platform, other))
+                }
+                val key = translationKey(platform, service)
+                if (token.isBlank()) remove(key) else putString(key, token.trim())
             }
         }
     }
@@ -443,8 +627,11 @@ class CredentialStore(context: Context) {
     fun clearTranslate(platform: TranslatePlatform = translatePlatform()) {
         synchronized(translateLock) {
             migrateTranslate()
-            plainPrefs.edit().remove(CredentialKeys.translateModelKey(platform)).apply()
-            secretPrefs.edit().remove(CredentialKeys.translateTokenKey(platform)).apply()
+            plainPrefs.edit { remove(CredentialKeys.translateModelKey(platform)) }
+            secretPrefs.edit {
+                remove(CredentialKeys.translateTokenKey(platform))
+                if (platform == TranslatePlatform.QWEN) remove(CredentialKeys.KEY_TRANSLATE_QWEN_BEIJING_TOKEN)
+            }
         }
     }
 
@@ -458,7 +645,11 @@ class CredentialStore(context: Context) {
     fun saveTranslateEffort(platform: TranslatePlatform, effort: String) {
         synchronized(translateLock) {
             migrateTranslate()
-            plainPrefs.edit().putString(CredentialKeys.translateEffortKey(platform), platform.effortOrDefault(effort)).apply()
+            val controls = translationProfile(platform)?.parameters(ModelService.translation(platform))
+            val defaults = catalog.rules.current().defaults(ModelService.translation(platform))
+            val level = controls?.effortOrDefault(platform, effort, defaults.effort)
+                ?: effort.takeIf { it in defaults.efforts } ?: defaults.effort
+            plainPrefs.edit { putString(CredentialKeys.translateEffortKey(platform), level) }
         }
     }
 

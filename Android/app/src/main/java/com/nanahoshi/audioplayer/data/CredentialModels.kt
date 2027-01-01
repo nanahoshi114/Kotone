@@ -22,6 +22,11 @@ data class TranslateConfig(
     val thinking: Boolean,
     val effort: String,
     val relaxSafetyFilter: Boolean = false,
+    val supportsEffort: Boolean = true,
+    val outputLimit: Int? = null,
+    val supportsThinking: Boolean = true,
+    val controls: ModelControls? = null,
+    val geminiThinking: GeminiThinkingPolicy? = null,
 )
 
 data class BiliSessionSnapshot(
@@ -38,4 +43,8 @@ data class GeminiWhisperConfig(
     val effort: String,
     val relaxSafetyFilter: Boolean,
     val simplifyFillers: Boolean = true,
+    val outputLimit: Int? = null,
+    val supportsThinking: Boolean = true,
+    val limits: GeminiLimits = RuleBook.bundled.geminiLimits(model),
+    val thinkingPolicy: GeminiThinkingPolicy = RuleBook.bundled.geminiThinking,
 )

@@ -704,14 +704,16 @@ class TranslateClient internal constructor(
         val url = config.baseUrl.toHttpUrlOrNull()
             ?.newBuilder()?.addPathSegment("chat")?.addPathSegment("completions")?.build()
             ?: return Completion(error = TextRef.Res(R.string.translate_error_invalid_address))
-        val thinking = config.thinking
+        val controls = config.parameters()
+        val thinking = controls.thinking == ThinkingMode.ALWAYS || config.thinking
+        val schema = responseFormat.takeIf { config.platform == TranslatePlatform.QWEN && controls.jsonSchema }
         val body = buildJsonObject {
             put("model", config.model)
-            put("temperature", 0)
+            if (!thinking && controls.zeroTemperature) put("temperature", 0)
             // 双语 JSON 协议输出约为行协议 3~4 倍，不显式设置会被平台默认上限截断；
             // DeepSeek reasoner 的 max_tokens 含思维链，思考开启时抬高。
-            put("max_tokens", if (thinking) 16_384 else 8_192)
-            responseFormat?.let { put("response_format", it) }
+            put("max_tokens", minOf(config.outputLimit ?: Int.MAX_VALUE, if (thinking) 16_384 else 8_192))
+            schema?.let { put("response_format", it) }
             putJsonArray("messages") {
                 add(buildJsonObject {
                     put("role", "system")
@@ -722,7 +724,7 @@ class TranslateClient internal constructor(
                     put("content", source)
                 })
             }
-            putThinking(thinkingFields(config.platform, thinking, config.effort))
+            if (config.supportsThinking) putThinking(translationThinkingFields(config))
         }
         val request = Request.Builder()
             .url(url)
@@ -730,10 +732,10 @@ class TranslateClient internal constructor(
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON.toMediaType()))
             .build()
-        val baseClient = if (thinking) thinkingHttp else http
+        val baseClient = if (thinking || controls.thinking == ThinkingMode.AUTO) thinkingHttp else http
         val text = when (val result = executeCompletion(baseClient, request, ticket, parseGeminiError = false)) {
             is RequestResult.Failure -> {
-                if (config.platform == TranslatePlatform.QWEN && thinking && responseFormat != null && result.httpCode == 400) {
+                if (thinking && schema != null && result.httpCode == 400) {
                     return completeOpenAi(rules, source, ticket, config, token, responseFormat = null)
                 }
                 return result.completion
@@ -784,8 +786,11 @@ class TranslateClient internal constructor(
             // 思考 token 计入 maxOutputTokens，预留足够上限且远低于 64K 硬上限；
             // Gemini 3 / 4 不建议设 temperature = 0（易循环退化或被拒绝），此处省略。
             put("generationConfig", buildJsonObject {
-                put("maxOutputTokens", if (thinking) 32_768 else 16_384)
-                put("thinkingConfig", geminiThinkingConfig(model, thinking, config.effort).toJsonElement())
+                put("maxOutputTokens", minOf(config.outputLimit ?: Int.MAX_VALUE, if (thinking) 32_768 else 16_384))
+                if (config.supportsThinking) {
+                    val policy = config.geminiThinking ?: RuleBook.bundled.geminiThinking
+                    put("thinkingConfig", geminiThinkingConfig(model, thinking, config.effort, policy).toJsonElement())
+                }
             })
             if (config.relaxSafetyFilter) {
                 put("safetySettings", buildGeminiSafetySettings())
@@ -888,6 +893,7 @@ class TranslateClient internal constructor(
     }
 
     private fun client(readMinutes: Long): OkHttpClient = root.newBuilder()
+        .followRedirects(false).followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(readMinutes, TimeUnit.MINUTES)
         .writeTimeout(1, TimeUnit.MINUTES)

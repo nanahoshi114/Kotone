@@ -20,8 +20,128 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 
+internal fun CredentialStore.saveFixtureTranslation(platform: TranslatePlatform, key: String) {
+    val service = ModelService.translation(platform)
+    catalog.publish(service.scope(key), ModelDirectory(listOf(CatalogModel(platform.defaultModel, null, true))))
+    saveTranslate(platform, key, platform.defaultModel)
+}
+
 @RunWith(AndroidJUnit4::class)
 class CredentialIsolationAndroidTest {
+    @Test fun directoryPersistsAndRefreshInvalidatesOnlyAffectedUses() = runBlocking {
+        withIsolatedApp { app ->
+            val credentials = CredentialStore(app)
+            val key = "fixture-catalog"
+            val scope = ModelService.GOOGLE.scope(key)
+            val item = CatalogModel(GEMINI_DEFAULT_MODEL, AudioProtocol.GEMINI, true)
+            credentials.catalog.publish(scope, ModelDirectory(listOf(item)))
+            credentials.saveWhisper("", key, WHISPER_MODEL_GEMINI, item.id)
+            credentials.saveTranslate(TranslatePlatform.GOOGLE_AI_STUDIO, key, item.id)
+            val restarted = CredentialStore(app)
+            assertTrue(restarted.hasTranslate())
+            assertTrue(restarted.hasWhisper())
+            val inFlight = restarted.translateConfig()
+            restarted.catalog.publish(scope, ModelDirectory(listOf(item.copy(audio = null))))
+            assertTrue(restarted.hasTranslate())
+            assertFalse(restarted.hasWhisper())
+            restarted.catalog.publish(scope, ModelDirectory(emptyList()))
+            assertFalse(restarted.hasTranslate())
+            assertEquals(key, inFlight.token)
+            assertEquals(item.id, restarted.translateModel())
+            assertEquals(item.id, restarted.whisperModelName())
+            assertNull(restarted.translateConfig().token)
+            assertFalse(app.getSharedPreferences("model_directory_v1", 0).all.toString().contains(key))
+        }
+    }
+
+    @Test fun queuedGeminiModelKeepsItsOwnLimitsWhenSelectionChanges() = runBlocking {
+        withIsolatedApp { app ->
+            val credentials = CredentialStore(app)
+            val key = "gemini-queued-fixture"
+            val service = ModelService.GOOGLE
+            val queued = "gemini-helium"
+            val selected = "gemini-4-hydrogen"
+            val directory = fetchDirectory(service, key) {
+                """{"models":[
+                    {"name":"models/$queued","supportedGenerationMethods":["generateContent"],"outputTokenLimit":32768},
+                    {"name":"models/$selected","supportedGenerationMethods":["generateContent"],"outputTokenLimit":65536}
+                ]}"""
+            }
+            credentials.catalog.publish(service.scope(key), directory)
+            credentials.saveWhisper("", key, WHISPER_MODEL_GEMINI, selected)
+            credentials.saveWhisperGeminiThinking(true)
+            credentials.saveWhisperGeminiEffort("minimal")
+            val existing = credentials.geminiWhisperConfig(geminiModelFromEndpoint(geminiWhisperEndpoint(queued)))
+            assertEquals(queued, existing.model)
+            assertEquals(32768, existing.outputLimit)
+            assertEquals("minimal", existing.effort)
+            val current = credentials.geminiWhisperConfig()
+            assertEquals(selected, current.model)
+            assertEquals(65536, current.outputLimit)
+            assertEquals("medium", current.effort)
+        }
+    }
+
+    @Test fun qwenTranslationOriginAndControlsSurviveRestartWithoutKeyReuse() = runBlocking {
+        withIsolatedApp { app ->
+            val provider = TranslatePlatform.QWEN
+            val credentials = CredentialStore(app)
+            credentials.saveFixtureTranslation(provider, "old-translation-fixture")
+            assertEquals(provider.baseUrl, credentials.translateConfig().baseUrl)
+            val key = "beijing-fixture"
+            val service = ModelService.BEIJING
+            val directory = fetchDirectory(service, key) {
+                """{"output":{"total":2,"page_no":1,"page_size":100,
+                    "models":[{"model":"MiniMax/MiniMax-M4"},{"model":"qwen4-max"}]}}"""
+            }
+            credentials.catalog.publish(service.scope(key), directory)
+            val pref = CredentialKeys.KEY_TRANSLATE_QWEN_SERVICE
+            credentials.plainPrefs.edit().putString(pref, service.name).apply()
+            assertNull(credentials.translationAuthSnapshot(provider).second)
+            assertNull(credentials.translateConfig().token)
+            credentials.saveTranslate(provider, key, "MiniMax/MiniMax-M4", service)
+            credentials.saveTranslateThinking(false)
+            val reloaded = CredentialStore(app)
+            val config = reloaded.translateConfig()
+            assertEquals("$QWEN_BEIJING/compatible-mode/v1", config.baseUrl)
+            assertEquals(key, config.token)
+            assertEquals("MiniMax/MiniMax-M4", config.model)
+            assertTrue(config.thinking)
+            assertFalse("enable_thinking" in translationThinkingFields(config))
+            assertNull(reloaded.whisperToken(WHISPER_MODEL_QWEN))
+            reloaded.plainPrefs.edit().putString(pref, ModelService.QWEN.name).apply()
+            assertNull(reloaded.translateToken(provider))
+            reloaded.clearTranslate(provider)
+            assertNull(reloaded.secretPrefs.getString(CredentialKeys.KEY_TRANSLATE_QWEN_BEIJING_TOKEN, null))
+        }
+    }
+
+    @Test fun oldFileCredentialsRemainOnDashScopeAndSwitchesAreIndependent() = runBlocking {
+        withIsolatedApp { app ->
+            val credentials = CredentialStore(app)
+            credentials.saveWhisper("", "old-fixture", WHISPER_MODEL_QWEN)
+            assertEquals(ModelService.DASHSCOPE, credentials.whisperService(WHISPER_MODEL_QWEN))
+            assertEquals(QWEN_FILE_MODEL, credentials.whisperModelName())
+            val baseKey = CredentialKeys.whisperBaseKey(WHISPER_MODEL_QWEN)
+            credentials.plainPrefs.edit().putString(baseKey, QWEN_BEIJING).apply() // Interrupted switch
+            assertNull(credentials.whisperToken())
+            assertNull(credentials.qwenCatalogSnapshot().second)
+            credentials.saveWhisper(QWEN_BEIJING, "new-fixture", WHISPER_MODEL_QWEN, QWEN_CONTEXT_ASR)
+            assertEquals(QWEN_BEIJING to "new-fixture", credentials.qwenCatalogSnapshot())
+            assertEquals("new-fixture", CredentialStore(app).whisperCredentials().second)
+            credentials.plainPrefs.edit().putString(baseKey, QWEN_WHISPER_BASE).apply()
+            assertNull(credentials.whisperToken())
+            credentials.clearWhisper()
+            assertNull(credentials.secretPrefs.getString(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN, QWEN_BEIJING), null))
+            credentials.saveWhisperGeminiBilingual(false)
+            assertTrue(credentials.whisperQwenBilingual())
+            credentials.saveWhisperQwenBilingual(false)
+            credentials.saveWhisperGeminiBilingual(true)
+            assertFalse(CredentialStore(app).whisperQwenBilingual())
+            assertTrue(credentials.whisperGeminiBilingual())
+        }
+    }
+
     @Test
     fun whisperRejectsAStaleJobEndpointBeforeSendingTheSavedKey() = runBlocking {
         withIsolatedApp { app ->
@@ -58,9 +178,9 @@ class CredentialIsolationAndroidTest {
     fun translateUsesAnImmutableConfigSnapshotWithoutCrossPlatformKeyLeakage() = runBlocking {
         withIsolatedApp { app ->
             val credentials = CredentialStore(app)
-            credentials.saveTranslate(TranslatePlatform.QWEN, "key-qwen", "")
+            credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "key-qwen")
             val qwenConfig = credentials.translateConfig()
-            credentials.saveTranslate(TranslatePlatform.DEEPSEEK, "key-deepseek", "")
+            credentials.saveFixtureTranslation(TranslatePlatform.DEEPSEEK, "key-deepseek")
             val deepseekConfig = credentials.translateConfig()
 
             val seen = mutableListOf<Pair<String, String?>>()
@@ -115,7 +235,7 @@ class CredentialIsolationAndroidTest {
         withIsolatedApp { app ->
             val credentials = CredentialStore(app)
             assertFalse(credentials.translateGoogleRelaxSafety())
-            credentials.saveTranslate(TranslatePlatform.GOOGLE_AI_STUDIO, "key-google", "")
+            credentials.saveFixtureTranslation(TranslatePlatform.GOOGLE_AI_STUDIO, "key-google")
             val googleConfig = credentials.translateConfig()
             assertFalse(googleConfig.relaxSafetyFilter)
 
@@ -123,7 +243,7 @@ class CredentialIsolationAndroidTest {
             val googleRelaxedConfig = credentials.translateConfig()
             assertTrue(googleRelaxedConfig.relaxSafetyFilter)
 
-            credentials.saveTranslate(TranslatePlatform.QWEN, "key-qwen", "")
+            credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "key-qwen")
             val qwenConfig = credentials.translateConfig()
             assertFalse(qwenConfig.relaxSafetyFilter)
 

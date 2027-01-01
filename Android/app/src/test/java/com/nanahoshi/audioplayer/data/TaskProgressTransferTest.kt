@@ -115,18 +115,25 @@ class TaskProgressTransferTest {
             val tracker = TaskProgressTracker(checkpoint = { _, _, _, summary -> summary.phase?.let { phases += it } })
             val requests = Collections.synchronizedList(mutableListOf<String>())
             var poll = 0
+            val selected = "qwen-audio-3.0-asr-flash-filetrans"
             lateinit var server: LocalProgressHttp
             server = LocalProgressHttp(this) { request ->
                 requests += request.path
                 val json = when {
-                    request.path.startsWith("/api/v1/uploads") -> """{"data":{"upload_host":"${server.url("/upload")}","upload_dir":"fixture"}}"""
+                    request.path.startsWith("/api/v1/uploads") -> {
+                        assertTrue(request.path.contains("model=$selected"))
+                        """{"data":{"upload_host":"https://upload.example/upload","upload_dir":"fixture"}}"""
+                    }
                     request.path == "/upload" -> "{}"
-                    request.path == "/api/v1/services/audio/asr/transcription" -> """{"output":{"task_id":"fixture"}}"""
+                    request.path == "/api/v1/services/audio/asr/transcription" -> {
+                        assertEquals(selected, parseJsonObjectOrNull(request.body.decodeToString())?.jsonString("model"))
+                        """{"output":{"task_id":"fixture"}}"""
+                    }
                     request.path == "/api/v1/tasks/fixture" -> when (poll++) {
                         0 -> """{"output":{"task_status":"PENDING"}}"""
                         1 -> """{"output":{"task_status":"RUNNING"}}"""
                         2 -> """{"output":{"task_status":"UNKNOWN"}}"""
-                        else -> """{"output":{"task_status":"SUCCEEDED","results":[{"transcription_url":"${server.url("/result")}"}]}}"""
+                        else -> """{"output":{"task_status":"SUCCEEDED","results":[{"transcription_url":"https://result.example/result"}]}}"""
                     }
                     request.path == "/result" -> """{"transcripts":[{"sentences":[{"begin_time":0,"end_time":1000,"text":"こんにちは"}]}]}"""
                     else -> error("unexpected fixture request")
@@ -137,10 +144,17 @@ class TaskProgressTransferTest {
             try {
                 val audio = File(root, "audio").apply { writeBytes(ByteArray(32_000) { 3 }) }
                 val calls = InflightCalls()
-                val client = QwenFileTranscriber(calls)
+                // Keep production host validation enabled and route only this test transport to loopback.
+                val http = OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    if (request.url.host.endsWith(".example")) assertNull(request.header("Authorization"))
+                    val path = request.url.encodedPath + (request.url.encodedQuery?.let { "?$it" } ?: "")
+                    chain.proceed(request.newBuilder().url(server.url(path)).build())
+                }.build()
+                val client = QwenFileTranscriber(calls, http)
                 val report = tracker.begin(TaskKey(TaskKind.WHISPER, 1), ProgressPart.TRANSCRIPTION)
                 val cues = withContext(Dispatchers.IO) {
-                    client.transcribe(audio, server.url("/"), calls.prepare("first", report), "fixture-key", null, null) { _, _ -> }
+                    client.transcribe(audio, QWEN_BEIJING, calls.prepare("first", report), "fixture-key", null, null, selected) { _, _ -> }
                 }
                 assertEquals("こんにちは", cues.single().text)
                 assertTrue(phases.containsAll(listOf(ProgressPhase.UPLOAD_POLICY, ProgressPhase.UPLOADING, ProgressPhase.SUBMITTING,
@@ -150,7 +164,7 @@ class TaskProgressTransferTest {
                 requests.clear(); phases.clear()
                 val resumed = tracker.begin(TaskKey(TaskKind.WHISPER, 2), ProgressPart.TRANSCRIPTION)
                 withContext(Dispatchers.IO) {
-                    client.transcribe(File(root, "missing"), server.url("/"), calls.prepare("resume", resumed), "fixture-key", "fixture", System.currentTimeMillis()) { _, _ -> error("must not submit") }
+                    client.transcribe(File(root, "missing"), QWEN_BEIJING, calls.prepare("resume", resumed), "fixture-key", "fixture", System.currentTimeMillis(), selected) { _, _ -> error("must not submit") }
                 }
                 assertTrue(phases.contains(ProgressPhase.RESTORING_REMOTE))
                 assertFalse(phases.contains(ProgressPhase.UPLOADING))

@@ -80,4 +80,17 @@ class ServiceDiagnosticsTest {
         assertFalse(solverReady("""{"type":"result","responses":[]}"""))
         assertTrue(solverReady("""{"type":"result","responses":[{"type":"result","data":{"abc":"cba"}}]}"""))
     }
+
+    @Test fun directoryProbeCannotDiscloseCredentialOnProtocolFailure() = runBlocking {
+        val entry = measureProbe(DiagnosticTarget.ASR_CLOUD) {
+            fetchDirectory(ModelService.BEIJING, "fixture") { request ->
+                assertNull(request.body)
+                assertFalse(request.url.toString().contains("fixture"))
+                throw DirectoryAuthFailure()
+            }
+            DiagnosticStatus.AUTHENTICATED
+        }
+        assertEquals(DiagnosticStatus.ERROR, entry.status)
+        assertNull(entry.detail)
+    }
 }

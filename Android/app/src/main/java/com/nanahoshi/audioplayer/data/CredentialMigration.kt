@@ -22,11 +22,11 @@ internal fun CredentialStore.migrateLegacyWhisper() {
     // 旧地址对应的三个模型已删除，只有 DashScope 的旧凭证还迁得动。
     val dashscope = legacyBase != null && qwenHttpOrigin(legacyBase) == QWEN_WHISPER_BASE
     val model = stored ?: if (dashscope) WHISPER_MODEL_QWEN else null
-    if (model != null) {
-        if (dashscope && plainPrefs.getString(CredentialKeys.whisperBaseKey(model), null).isNullOrBlank()) {
+    if (model == WHISPER_MODEL_QWEN && dashscope) {
+        if (plainPrefs.getString(CredentialKeys.whisperBaseKey(model), null).isNullOrBlank()) {
             plainPrefs.edit().putString(CredentialKeys.whisperBaseKey(model), legacyBase).apply()
         }
-        if (dashscope && legacyToken != null && secretPrefs.getString(CredentialKeys.whisperTokenKey(model), null).isNullOrBlank()) {
+        if (legacyToken != null && secretPrefs.getString(CredentialKeys.whisperTokenKey(model), null).isNullOrBlank()) {
             secretPrefs.edit().putString(CredentialKeys.whisperTokenKey(model), legacyToken).apply()
         }
         if (stored == null) {
@@ -48,7 +48,10 @@ internal fun CredentialStore.migrateTranslate() {
         if (legacyModel != null && plainPrefs.getString(CredentialKeys.translateModelKey(platform), null).isNullOrBlank()) {
             plainPrefs.edit().putString(CredentialKeys.translateModelKey(platform), legacyModel).apply()
         }
-        if (legacyToken != null && secretPrefs.getString(CredentialKeys.translateTokenKey(platform), null).isNullOrBlank()) {
+        // Transfer a model preference across aliases, never the credential of another origin.
+        if (legacyToken != null && legacyTranslationOriginMatches(legacyBase, platform) &&
+            secretPrefs.getString(CredentialKeys.translateTokenKey(platform), null).isNullOrBlank()
+        ) {
             secretPrefs.edit().putString(CredentialKeys.translateTokenKey(platform), legacyToken).apply()
         }
     }

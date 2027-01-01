@@ -92,7 +92,7 @@ internal fun diagnosticModelsUrl(base: String): String? = base.toHttpUrl().run {
     url.takeIf { isHttps || isLocalNetworkAddress(it) }
 }
 
-internal suspend fun Call.awaitDiagnostic(read: (Response) -> DiagnosticStatus): DiagnosticStatus =
+internal suspend fun <T> Call.awaitDiagnostic(read: (Response) -> T): T =
     suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
@@ -152,6 +152,13 @@ class ServiceDiagnostics internal constructor(
         val header = if (gemini) "x-goog-api-key" to token else "Authorization" to "Bearer $token"
         return get(url, header) { body ->
             Json.parseToJsonElement(body).jsonObject[if (gemini) "models" else "data"] is JsonArray
+        }
+    }
+
+    private suspend fun qwenDirectoryProbe(origin: String, key: String?): DiagnosticStatus {
+        if (key.isNullOrBlank()) return UNCONFIGURED
+        return get("$origin/api/v1/models?page_no=1&page_size=1", "Authorization" to "Bearer $key") {
+            parseJsonObjectOrNull(it)?.jsonObject("output")?.jsonArray("models") != null
         }
     }
 
@@ -215,12 +222,17 @@ class ServiceDiagnostics internal constructor(
             ASR_CLOUD -> {
                 val model = plain(CredentialKeys.KEY_WHISPER_MODEL)
                 if (model == WHISPER_MODEL_GEMINI) models(GEMINI_MODELS, token(model), true)
-                else if (model != WHISPER_MODEL_QWEN || token(model).isNullOrBlank()) UNCONFIGURED else UNSUPPORTED
+                else if (model != WHISPER_MODEL_QWEN) UNCONFIGURED
+                else {
+                    val (base, key) = credentials.qwenCatalogSnapshot()
+                    qwenDirectoryProbe(base, key)
+                }
             }
             TRANSLATE_PLATFORM -> {
                 val platform = translatePlatformOf(plain(CredentialKeys.KEY_TRANSLATE_PLATFORM))
-                val key = credentials.secretPrefs.getString(CredentialKeys.translateTokenKey(platform), null)
-                models(platform.baseUrl, key, platform == TranslatePlatform.GOOGLE_AI_STUDIO)
+                val (service, key) = credentials.translationAuthSnapshot(platform)
+                if (platform == TranslatePlatform.QWEN) qwenDirectoryProbe(service.origin, key)
+                else models(platform.baseUrl, key, platform == TranslatePlatform.GOOGLE_AI_STUDIO)
             }
         }
     }

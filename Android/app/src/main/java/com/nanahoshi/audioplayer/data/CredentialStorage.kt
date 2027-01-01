@@ -22,9 +22,17 @@ internal object CredentialKeys {
 
     fun whisperBaseKey(model: String) = "whisper_base_$model"
 
-    fun whisperTokenKey(model: String) = "whisper_token_$model"
+    // Do not let an interrupted change of origin bind a saved key to another host.
+    fun whisperTokenKey(model: String, base: String? = null) =
+        if (model == WHISPER_MODEL_QWEN && normalizeWhisperBase(base) == QWEN_BEIJING) "whisper_token_qwen_beijing"
+        else "whisper_token_$model"
+
     fun whisperModelNameKey(model: String) = "whisper_model_name_$model"
 
+    const val KEY_QWEN_PROTOCOL = "whisper_qwen_protocol"
+    fun qwenThinkingKey(model: String) = "whisper_qwen_omni_thinking_$model"
+    fun qwenEffortKey(model: String) = "whisper_qwen_omni_effort_$model"
+    const val KEY_WHISPER_QWEN_BILINGUAL = "whisper_qwen_omni_bilingual"
     const val KEY_WHISPER_GEMINI_BILINGUAL = "whisper_gemini_bilingual"
     const val KEY_WHISPER_GEMINI_THINKING = "whisper_gemini_thinking"
     const val KEY_WHISPER_GEMINI_EFFORT = "whisper_gemini_effort"
@@ -35,6 +43,8 @@ internal object CredentialKeys {
     const val KEY_TRANSLATE_TOKEN = "translate_token"
     const val KEY_TRANSLATE_MODEL = "translate_model"
     const val KEY_TRANSLATE_PLATFORM = "translate_platform"
+    const val KEY_TRANSLATE_QWEN_SERVICE = "translate_qwen_service"
+    const val KEY_TRANSLATE_QWEN_BEIJING_TOKEN = "translate_qwen_beijing_token"
     const val KEY_TRANSLATE_THINKING = "translate_thinking"
     const val KEY_TRANSLATE_AUTO_POLISH = "translate_auto_polish"
     const val KEY_TRANSLATE_AUTO_CORRECT = "translate_auto_correct"

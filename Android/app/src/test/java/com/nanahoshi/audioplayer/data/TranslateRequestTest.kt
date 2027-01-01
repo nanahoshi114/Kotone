@@ -7,6 +7,17 @@ import org.junit.Test
 
 class TranslateRequestTest {
     @Test
+    fun migrationDoesNotAuthorizeSendingOldKeysAcrossHosts() {
+        assertEquals(false, legacyTranslationOriginMatches(QWEN_WHISPER_BASE, TranslatePlatform.QWEN))
+        assertEquals(false, legacyTranslationOriginMatches(QWEN_BEIJING, TranslatePlatform.QWEN))
+        assertEquals(true, legacyTranslationOriginMatches(TranslatePlatform.QWEN.baseUrl, TranslatePlatform.QWEN))
+        assertEquals(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN, QWEN_BEIJING),
+            CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN, "$QWEN_BEIJING/"))
+        assertEquals(false, CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN, QWEN_BEIJING) ==
+            CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN))
+    }
+
+    @Test
     fun qwenThinkingUsesEffortAndNotABudget() {
         val off = thinkingFields(TranslatePlatform.QWEN, enabled = false, effort = "low")
         assertEquals(false, off["enable_thinking"])
@@ -65,6 +76,10 @@ class TranslateRequestTest {
             platformForLegacyBase("https://generativelanguage.googleapis.com/v1beta/openai"),
         )
         assertNull(platformForLegacyBase("https://generativelanguage.googleapis.com.evil.example/v1"))
+        assertNull(platformForLegacyBase("https://api.deepseek.com.example/v1"))
+        assertNull(platformForLegacyBase("https://maas.qianwenaiapi.com.example"))
+        assertNull(platformForLegacyBase("https://maas.qianwenaiapi.com:8443"))
+        assertNull(platformForLegacyBase("https://api.deepseek.com@other.org"))
         assertNull(platformForLegacyBase("http://127.0.0.1:11434/v1"))
         assertNull(platformForLegacyBase(null))
         assertNull(platformForLegacyBase("不是地址"))
@@ -134,5 +149,14 @@ class TranslateRequestTest {
         for (invalid in listOf("", "  ", "models/", ".", "..", "../x", "a/b", "a\\b", "a?key=1", "a#x", "a:streamGenerateContent", "a b")) {
             assertNull(normalizeGeminiModel(invalid))
         }
+    }
+
+    @Test fun unsupportedControlsAreNotSent() {
+        val qwen = TranslateConfig(TranslatePlatform.QWEN, "", null, "qwen3.5-plus", true, "medium")
+        assertEquals(mapOf("enable_thinking" to true), translationThinkingFields(qwen))
+        assertEquals(emptyMap<String, Any>(), translationThinkingFields(qwen.copy(supportsThinking = false)))
+        assertEquals("medium", translationThinkingFields(qwen.copy(model = "qwen3.8-flash"))["reasoning_effort"])
+        val deep = qwen.copy(platform = TranslatePlatform.DEEPSEEK, model = "deepseek-flash", supportsEffort = false)
+        assertFalse("reasoning_effort" in translationThinkingFields(deep))
     }
 }

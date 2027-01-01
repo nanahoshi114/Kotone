@@ -159,6 +159,18 @@ class WhisperModelTest {
     }
 
     @Test
+    fun proofreadPartialOrMistimedResultsCannotSubstituteForDirectBilingual() {
+        val original = listOf(SubtitleCue(10, 800, "はい"), SubtitleCue(900, 1400, "いいえ"))
+        val revised = original.map { it.copy(translation = "译文") }
+        val parsed = checkNotNull(parseGeneratedSubtitles(encodeGeneratedCues(original, null, revisedCues = revised)))
+        assertTrue(parsed.hasCompleteBilingualCues())
+        assertFalse(parsed.copy(revisedCues = original).hasCompleteBilingualCues())
+        assertFalse(parsed.copy(revisedCues = revised.take(1)).hasCompleteBilingualCues())
+        assertFalse(parsed.copy(revisedCues = revised.reversed()).hasCompleteBilingualCues())
+        assertFalse(sameWhisperEndpoint(null, null, WHISPER_MODEL_QWEN))
+    }
+
+    @Test
     fun generatedSubtitleOriginTakesPrecedenceOverHistoricalJobs() {
         val history = WhisperJobEntity(
             title = "t", fingerprint = "f", trackId = null, localPath = null, remoteJobId = null,
@@ -257,5 +269,24 @@ class WhisperModelTest {
     fun qwenHttpOriginDropsTheSocketPath() {
         assertEquals("https://dashscope.aliyuncs.com", qwenHttpOrigin("wss://dashscope.aliyuncs.com/api/v1"))
         assertNull(qwenHttpOrigin("   "))
+    }
+
+    @Test fun qwenKeepsLegacyFileIdentitySeparateFromRegionAndProtocol() {
+        val legacy = QwenRoute(QWEN_WHISPER_BASE, QWEN_FILE_MODEL)
+        val beijing = QwenRoute(QWEN_BEIJING, QWEN_FILE_MODEL)
+        val short = QwenRoute(QWEN_BEIJING, QWEN_CONTEXT_ASR)
+        assertTrue(sameWhisperEndpoint(QWEN_WHISPER_BASE, legacy.endpoint, WHISPER_MODEL_QWEN))
+        assertFalse(sameWhisperEndpoint(QWEN_WHISPER_BASE, beijing.endpoint, WHISPER_MODEL_QWEN))
+        assertFalse(sameWhisperEndpoint(beijing.endpoint, short.endpoint, WHISPER_MODEL_QWEN))
+        assertNull(qwenRoute("https://dashscope.aliyuncs.com.example.invalid/models/$QWEN_FILE_MODEL"))
+        assertNull(qwenRoute(short.endpoint + "?other"))
+        assertEquals(QWEN_CONTEXT_ASR, effectiveWhisperId(WHISPER_MODEL_QWEN, short.endpoint))
+        val task = WhisperJobEntity(title = "t", fingerprint = "f", trackId = null, localPath = "input",
+            remoteJobId = null, status = DownloadStatus.RUNNING, progress = 0f, error = null, awaitRemoteUrl = null,
+            model = WHISPER_MODEL_QWEN, endpoint = short.endpoint)
+        assertFalse(canRunWhisperJob(task))
+        assertFalse(canRunWhisperJob(task.copy(remoteJobId = "not-a-file-task")))
+        assertTrue(canRunWhisperJob(task.copy(status = DownloadStatus.QUEUED)))
+        assertTrue(canRunWhisperJob(task.copy(endpoint = legacy.endpoint, remoteJobId = "file-task")))
     }
 }

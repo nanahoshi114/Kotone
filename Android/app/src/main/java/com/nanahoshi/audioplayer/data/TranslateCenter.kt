@@ -85,7 +85,6 @@ class TranslateCenter internal constructor(
     init { progress.watchSubtitles(recovery) }
 
     fun readyToTranslate(fingerprint: String): Boolean {
-        if (!credentials.hasTranslate()) return false
         val document = readGenerated(fingerprint) ?: return false
         return canGenerateTranslation(document.displayCues, document.language)
     }
@@ -225,6 +224,10 @@ class TranslateCenter internal constructor(
         row: QueuedTrack,
         expected: LoadedSubtitles?,
     ): Boolean {
+        if (!credentials.hasTranslate()) {
+            notice(appContext.getString(R.string.translate_config_required))
+            return false
+        }
         // Reserve the foreground start before any disk access. The service waits for the task row.
         val queued = kotlinx.coroutines.CompletableDeferred<Pair<Long, Long>?>()
         val request = requests.submit(task) { queued.await()?.let { (id, token) -> runRow(id, row, task, expected, token) } ?: false }
@@ -257,6 +260,10 @@ class TranslateCenter internal constructor(
     }
 
     internal suspend fun retry(id: Long, task: SubtitleTask): Boolean {
+        if (!credentials.hasTranslate()) {
+            notice(appContext.getString(R.string.translate_config_required))
+            return false
+        }
         val ready = kotlinx.coroutines.CompletableDeferred<Triple<Long, QueuedTrack, Long>?>()
         val request = requests.submit(task) {
             val (nextId, row, token) = ready.await() ?: return@submit false

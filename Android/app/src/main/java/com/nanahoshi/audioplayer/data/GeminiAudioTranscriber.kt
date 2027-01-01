@@ -46,6 +46,7 @@ import kotlin.math.abs
 
 internal data class GeminiTranscriptResult(val cues: List<WhisperCue>, val bilingualCues: List<SubtitleCue>?)
 
+@kotlinx.serialization.Serializable
 internal data class GeminiCueItem(
     val startMs: Long,
     val endMs: Long,
@@ -302,27 +303,66 @@ internal fun parseGeminiSseStream(reader: BufferedReader, onTextDelta: (Int) -> 
     return GeminiSseOutcome(text.toString(), blockReason, finishReason, malformed)
 }
 
-internal fun parseGeminiChunkCues(rawJson: String, chunkDurationMs: Long, bilingual: Boolean): GeminiChunkParse {
+internal enum class CueProblem {
+    INVALID_JSON, MISSING_CUES, INVALID_CUE, MISSING_TEXT, MISSING_TRANSLATION, PRIVATE_REFERENCE,
+    INVALID_START, INVALID_END, NEGATIVE_START, EMPTY_INTERVAL, END_AFTER_CHUNK, START_OUT_OF_ORDER,
+    REPETITION_STREAK, REPETITION_DISTRIBUTED,
+}
+
+/** One-based position, timestamps relative to this chunk. Never retain cue text. */
+internal data class CueIssue(
+    val reason: CueProblem,
+    val number: Int? = null,
+    val startMs: Long? = null,
+    val endMs: Long? = null,
+    val previousStartMs: Long? = null,
+    val word: Int? = null,
+    val repeats: Int? = null,
+)
+
+internal fun parseGeminiChunkCues(
+    rawJson: String, chunkDurationMs: Long, bilingual: Boolean, strictTiming: Boolean = false,
+    onIssue: (CueIssue) -> Unit = {},
+): GeminiChunkParse {
+    fun malformed(issue: CueIssue): GeminiChunkParse {
+        onIssue(issue)
+        return GeminiChunkParse.Malformed
+    }
     val root = parseJsonObjectOrNull(rawJson)
         ?: parseJsonObjectOrNull(extractJsonObject(rawJson))
-        ?: return GeminiChunkParse.Malformed
-    val items = root.jsonArray("cues") ?: return GeminiChunkParse.Malformed
+        ?: return malformed(CueIssue(CueProblem.INVALID_JSON))
+    val items = root.jsonArray("cues") ?: return malformed(CueIssue(CueProblem.MISSING_CUES))
     val summary = sanitizeGeminiContextSummary(root["context_summary"].jsonTextOrNull())
     val cues = mutableListOf<GeminiCueItem>()
     val normalized = mutableListOf<String>()
-    for (item in items) {
-        val cue = item as? JsonObject ?: return GeminiChunkParse.Malformed
+    for ((index, item) in items.withIndex()) {
+        val number = index + 1
+        val cue = item as? JsonObject ?: return malformed(CueIssue(CueProblem.INVALID_CUE, number))
         val text = cue[if (bilingual) "japanese" else "text"].jsonTextOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return GeminiChunkParse.Malformed
+            ?: return malformed(CueIssue(CueProblem.MISSING_TEXT, number))
         val translation = if (bilingual) {
             cue["chinese"].jsonTextOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return GeminiChunkParse.MissingTranslation
+                ?: return GeminiChunkParse.MissingTranslation.also { onIssue(CueIssue(CueProblem.MISSING_TRANSLATION, number)) }
         } else null
-        val start = cue.jsonString("start")?.let(::parseGeminiTimestampMs)?.coerceAtLeast(0L)
-            ?: return GeminiChunkParse.Malformed
-        if (start >= chunkDurationMs) continue
-        val end = cue.jsonString("end")?.let(::parseGeminiTimestampMs)?.coerceIn(0L, chunkDurationMs)
-            ?: return GeminiChunkParse.Malformed
+        val from = cue.jsonString("start")?.let(::parseGeminiTimestampMs)
+            ?: return malformed(CueIssue(CueProblem.INVALID_START, number))
+        // Gemini can drop an out-of-range start without reading its end. Strict callers cannot.
+        val start = from.coerceAtLeast(0L)
+        if (!strictTiming && start >= chunkDurationMs) continue
+        val to = cue.jsonString("end")?.let(::parseGeminiTimestampMs)
+            ?: return malformed(CueIssue(CueProblem.INVALID_END, number, from))
+        if (strictTiming) {
+            val previous = cues.lastOrNull()?.startMs
+            val reason = when {
+                from < 0 -> CueProblem.NEGATIVE_START
+                from >= to -> CueProblem.EMPTY_INTERVAL
+                to > chunkDurationMs -> CueProblem.END_AFTER_CHUNK
+                from < (previous ?: 0L) -> CueProblem.START_OUT_OF_ORDER
+                else -> null
+            }
+            if (reason != null) return malformed(CueIssue(reason, number, from, to, previous))
+        }
+        val end = to.coerceIn(0L, chunkDurationMs)
         val correctedEnd = if (end > start) end else start + minOf(2000L, chunkDurationMs - start)
         cues += GeminiCueItem(start, correctedEnd, text, translation)
         normalized += normalizeGeminiCue(text)
@@ -330,7 +370,7 @@ internal fun parseGeminiChunkCues(rawJson: String, chunkDurationMs: Long, biling
     var previous = ""
     var streak = 0
     val counts = mutableMapOf<String, Int>()
-    for (text in normalized) {
+    for ((index, text) in normalized.withIndex()) {
         streak = if (text.isNotEmpty() && text == previous) streak + 1 else 1
         previous = text
         if (text.isEmpty()) continue
@@ -345,6 +385,11 @@ internal fun parseGeminiChunkCues(rawJson: String, chunkDurationMs: Long, biling
             count >= NORMAL_DISTRIBUTED_MIN_COUNT && count * 10L >= cues.size * 3L
         }
         if (hitStreak || hitDistributed) {
+            onIssue(CueIssue(
+                if (hitStreak) CueProblem.REPETITION_STREAK else CueProblem.REPETITION_DISTRIBUTED,
+                index + 1, cues[index].startMs, cues[index].endMs,
+                repeats = if (hitStreak) streak else count,
+            ))
             return GeminiChunkParse.RepetitionLoop(
                 RepetitionLoopStats(
                     reason = if (hitStreak) "streak" else "distributed",
@@ -503,7 +548,7 @@ internal class GeminiAudioTranscriber(
             cache?.protect(workDir)
             if (!workDir.mkdirs()) throw IOException("Cannot create audio chunk cache")
             val duration = LocalAudio.readDurationMs(file.absolutePath)
-            val directChunk = chunker.tryDirectChunk(file, bilingual, duration)
+            val directChunk = chunker.tryDirectChunk(file, bilingual, duration, config.limits)
             val prepareDetail = TextRef.Res(R.string.progress_detail_gemini_prepare)
             val preparing = if (directChunk == null) {
                 report?.phase(ProgressPhase.PREPARING)?.also {
@@ -512,10 +557,11 @@ internal class GeminiAudioTranscriber(
             } else {
                 null
             }
-            val estimated = estimateGeminiChunkCount(duration, bilingual)
+            val estimated = estimateGeminiChunkCount(duration, bilingual, config.limits)
             val session = Session(
                 resolvedModel, token, config.thinking, config.effort, config.relaxSafetyFilter,
-                bilingual, workContext, config.simplifyFillers,
+                bilingual, workContext, config.simplifyFillers, config.outputLimit, config.supportsThinking,
+                config.limits.maxFileBytes, config.thinkingPolicy,
             )
             var merged = emptyList<GeminiCueItem>()
             coroutineScope {
@@ -564,6 +610,7 @@ internal class GeminiAudioTranscriber(
                                 file,
                                 workDir,
                                 bilingual,
+                                limits = config.limits,
                                 onProgress = { processed ->
                                     if (!startedConsuming.get()) {
                                         preparing?.units(processed, duration, ProgressUnit.AUDIO_MS, prepareDetail)
@@ -694,6 +741,10 @@ internal class GeminiAudioTranscriber(
         val bilingual: Boolean,
         val workContext: String?,
         val simplifyFillers: Boolean,
+        val outputLimit: Int?,
+        val supportsThinking: Boolean,
+        val maxFileBytes: Long,
+        val thinkingPolicy: GeminiThinkingPolicy,
     )
 
     private class RemoteFile(val name: String, val uri: String, val state: String?)
@@ -710,7 +761,10 @@ internal class GeminiAudioTranscriber(
         detail: TextRef,
     ): GeminiChunkParse.Success {
         val duration = chunk.endMs - chunk.startMs
-        if (chunk.file.length() > GEMINI_WHISPER_MAX_BYTES) fail(R.string.whisper_error_file_too_large_gemini)
+        if (chunk.file.length() > session.maxFileBytes) {
+            if (session.maxFileBytes < GEMINI_WHISPER_MAX_BYTES) fail(R.string.whisper_error_model_size)
+            fail(R.string.whisper_error_file_too_large_gemini)
+        }
         var uploaded: RemoteFile? = null
         val cleanupNames = mutableSetOf<String>()
         var ready = false
@@ -900,9 +954,9 @@ internal class GeminiAudioTranscriber(
                     !session.thinking -> 24_576
                     session.effort == "high" -> 65_536
                     else -> 49_152
-                })
-                putJsonObject("thinkingConfig") {
-                    for ((key, value) in geminiThinkingConfig(session.model, session.thinking, session.effort)) {
+                }.coerceAtMost(session.outputLimit ?: Int.MAX_VALUE))
+                if (session.supportsThinking) putJsonObject("thinkingConfig") {
+                    for ((key, value) in geminiThinkingConfig(session.model, session.thinking, session.effort, session.thinkingPolicy)) {
                         put(key, if (value is Number) JsonPrimitive(value) else JsonPrimitive(value.toString()))
                     }
                 }

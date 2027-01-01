@@ -35,7 +35,6 @@ private const val GEMINI_CACHE = "gemini-whisper"
 private const val SAMPLE_RATE = 16_000
 private const val FRAME_SAMPLES = 512
 private const val READ_SAMPLES = 16 * FRAME_SAMPLES
-private const val DIRECT_UPLOAD_MAX_BYTES = 16L * 1024L * 1024L
 private val DIRECT_UPLOAD_EXTENSIONS = setOf("mp3", "m4a", "aac", "ogg", "opus", "webm")
 
 internal data class GeminiChunkCut(val cutFrame: Int, val leftOverlapFrames: Int, val rightOverlapFrames: Int)
@@ -196,23 +195,25 @@ internal fun resolveDirectUploadMime(
     header: ByteArray,
     durationMs: Long?,
     bilingual: Boolean,
+    limits: GeminiLimits = RuleBook.bundled.audioDefaults.gemini,
 ): String? {
     val ext = sniffAudioExtension(header) ?: return null
     if (ext !in DIRECT_UPLOAD_EXTENSIONS) return null
     if (ext == "webm" && !hasWebmDocType(header)) return null
-    val maxDurationMs = (if (bilingual) GeminiAudioChunker.TARGET_BILINGUAL_MS else GeminiAudioChunker.TARGET_MONO_MS) +
-        GeminiAudioChunker.TAIL_MERGE_MS
+    val maxDurationMs = limits.target(bilingual) + limits.tailMs
     if (durationMs == null || durationMs !in 1L..maxDurationMs) return null
     val size = file.length()
-    if (size !in 1L..DIRECT_UPLOAD_MAX_BYTES) return null
+    if (size !in 1L..limits.directMaxBytes) return null
     return audioMimeTypeForExtension(ext)
 }
 
-internal fun estimateGeminiChunkCount(durationMs: Long?, bilingual: Boolean): Int? {
+internal fun estimateGeminiChunkCount(
+    durationMs: Long?, bilingual: Boolean, limits: GeminiLimits = RuleBook.bundled.audioDefaults.gemini,
+): Int? {
     if (durationMs == null || durationMs <= 0L) return null
-    val targetMs = if (bilingual) GeminiAudioChunker.TARGET_BILINGUAL_MS else GeminiAudioChunker.TARGET_MONO_MS
-    if (durationMs <= targetMs + GeminiAudioChunker.TAIL_MERGE_MS) return 1
-    val remaining = durationMs - GeminiAudioChunker.TAIL_MERGE_MS
+    val targetMs = limits.target(bilingual)
+    if (durationMs <= targetMs + limits.tailMs) return 1
+    val remaining = durationMs - limits.tailMs
     return ((remaining + targetMs - 1L) / targetMs).toInt().coerceAtLeast(2)
 }
 
@@ -225,7 +226,9 @@ internal class GeminiAudioChunker(private val context: Context) {
 
     fun newWorkDir(): File = File(context.cacheDir, "$GEMINI_CACHE/job-" + UUID.randomUUID())
 
-    fun tryDirectChunk(file: File, bilingual: Boolean, durationMs: Long?): GeminiAudioChunk? {
+    fun tryDirectChunk(
+        file: File, bilingual: Boolean, durationMs: Long?, limits: GeminiLimits = RuleBook.bundled.audioDefaults.gemini,
+    ): GeminiAudioChunk? {
         val startNs = System.nanoTime()
         val header = ByteArray(64)
         val read = try {
@@ -235,7 +238,7 @@ internal class GeminiAudioChunker(private val context: Context) {
         }
         if (read <= 0) return null
         val prefix = header.copyOf(read)
-        val mime = resolveDirectUploadMime(file, prefix, durationMs, bilingual) ?: return null
+        val mime = resolveDirectUploadMime(file, prefix, durationMs, bilingual, limits) ?: return null
         if ((mime == "audio/m4a" || mime == "audio/webm") && !hasDirectUploadableContainerTracks(file, mime)) {
             return null
         }
@@ -296,10 +299,23 @@ internal class GeminiAudioChunker(private val context: Context) {
         workDir: File,
         bilingual: Boolean,
         onProgress: suspend (processedMs: Long) -> Unit = {},
+        limits: GeminiLimits = RuleBook.bundled.audioDefaults.gemini,
         onChunk: suspend (GeminiAudioChunk) -> Unit,
     ): Int = encodeStream(
-        file, workDir, if (bilingual) TARGET_BILINGUAL_MS else TARGET_MONO_MS,
-        SEARCH_HALF_WINDOW_MS, TAIL_MERGE_MS, null, onProgress, onChunk,
+        file, workDir, limits.target(bilingual),
+        limits.windowMs, limits.tailMs, null, onProgress, onChunk,
+    )
+
+    // A deterministic 16-kHz mono WAV keeps retries bit-identical and avoids trusting the
+    // duration, codec or bitrate reported by the source container.
+    suspend fun qwenStream(
+        file: File,
+        workDir: File,
+        limits: QwenChunkLimits,
+        onChunk: suspend (GeminiAudioChunk) -> Unit,
+    ): Int = encodeStream(
+        file, workDir, limits.targetMs, limits.windowMs, limits.tailMs, null,
+        onProgress = {}, aac = false, onChunk = onChunk,
     )
 
     suspend fun bisect(chunk: GeminiAudioChunk, workDir: File): List<GeminiAudioChunk> =
@@ -613,10 +629,6 @@ internal class GeminiAudioChunker(private val context: Context) {
     }
 
     companion object {
-        const val TARGET_MONO_MS = 600_000L
-        const val TARGET_BILINGUAL_MS = 360_000L
-        const val SEARCH_HALF_WINDOW_MS = 30_000L
-        const val TAIL_MERGE_MS = 60_000L
         const val MIN_BISECT_DURATION_MS = 120_000L
         const val BISECT_HALF_WINDOW_MS = 15_000L
 

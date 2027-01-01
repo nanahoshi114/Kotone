@@ -32,7 +32,8 @@
     <string name="whisper_error_auth_failed">听写 API Key 无效或无权限，请检查设置后重试</string>
     <string name="whisper_error_file_too_large_remote">音频体积超出服务端限制，请换用更小的文件或切换听写模型</string>
     <string name="whisper_error_remote_timeout">服务端转写超时，请重试或换用更短的录音</string>
-    <string name="whisper_error_too_large">音频超过 1 GB，qwen-audio-3.1-asr 无法处理。请换用其他听写模型。</string>
+    <string name="whisper_error_model_size">音频文件超过当前模型的上传大小限制。</string>
+    <string name="whisper_error_too_large">文件转写的临时上传上限为 1 GB，请改用分片听写。</string>
     <string name="whisper_prepare_failed">无法准备字幕任务，请重试</string>
     <string name="whisper_audio_label">音频</string>
     <string name="whisper_audio_missing_playback">找不到音频文件，请回播放页重试</string>
@@ -50,7 +51,7 @@
     <string name="translate_no_japanese">没有找到原字幕</string>
     <string name="translate_model_changed">听写模型已变化，请重新翻译</string>
     <string name="translate_subtitle_updated">字幕已更新，请重新翻译</string>
-    <string name="translate_config_required">请先配置翻译服务</string>
+    <string name="translate_config_required">请检查翻译配置，重新选择可用模型并保存。</string>
     <string name="translate_nothing">没有需要翻译的原文</string>
     <string name="translate_source_missing">找不到原字幕，请从播放页重新发起</string>
     <string name="translate_duplicate_notice">这份字幕已在排队或处理中</string>
@@ -112,13 +113,18 @@
     <string name="translate_detail_http_status">服务响应状态码：HTTP %1$d</string>
     <string name="subtitle_delete_language_busy">当前字幕正在处理中，请先中止后再删除</string>
     <string name="player_error_subtitle_delete">无法删除所选语言字幕，请重试</string>
-    <string name="whisper_error_invalid_model">Google AI Studio 模型名无效或模型不可用，请检查听写设置</string>
+    <string name="whisper_error_invalid_model">听写模型不可用，请重新选择并保存</string>
     <string name="whisper_error_blocked">Google AI Studio 拦截了这段音频的听写请求</string>
     <string name="whisper_error_rate_limited">Google AI Studio 请求受限，请稍后重试</string>
     <string name="whisper_error_truncated">Google AI Studio 返回的字幕被截断，请重试</string>
     <string name="whisper_error_repetition_loop">Google AI Studio 返回了大量重复字幕，请重试</string>
-    <string name="whisper_error_missing_translation">Google AI Studio 返回的双语字幕缺少中文译文，请重试</string>
+    <string name="whisper_error_missing_translation">双语字幕缺少中文译文，请重试</string>
     <string name="whisper_error_file_too_large_gemini">音频分段超过 Google AI Studio 的 2 GiB 限制</string>
     <string name="whisper_error_remote_file_processing">Google AI Studio 未能处理上传的音频，请重试</string>
     <string name="whisper_error_unsupported_audio_format">无法解码此音频格式，请尝试转换格式后重试</string>
+    <string name="qwen_chunk_invalid">千问返回不完整或时间轴无效，请重试。</string>
+    <string name="qwen_chunk_limit">音频分片超过模型限制，已停止上传。</string>
+    <string name="qwen_resume_mismatch">分片进度损坏，或音源、模型、双语或思考设置已改变。请恢复原设置后重试，或删除任务后重新生成。</string>
+    <string name="qwen_resume_storage">无法保存分片进度，请检查存储空间后重试。</string>
+    <string name="qwen_failed">千问听写请求失败，请检查网络或模型权限后重试。</string>
 </resources>

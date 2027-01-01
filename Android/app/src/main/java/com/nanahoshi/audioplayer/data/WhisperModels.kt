@@ -19,7 +19,7 @@ internal const val WHISPER_MODEL_QWEN3 = "qwen3-asr"
 internal const val SENSE_VOICE_MODEL = "sense-voice-small"
 internal const val PARAKEET_MODEL = "parakeet-tdt-ctc-0.6b-ja"
 internal const val QWEN3_ASR_MODEL = "Qwen/Qwen3-ASR-1.7B"
-internal const val QWEN_FILE_MODEL = "qwen-audio-3.1-asr-flash-filetrans"
+internal val QWEN_FILE_MODEL get() = RuleBook.bundled.legacy.file
 
 internal const val QWEN_TEMP_BYTES = 1024L * 1024L * 1024L
 
@@ -71,12 +71,13 @@ internal fun isResumableQwen3Remote(job: WhisperJobEntity): Boolean =
     knownWhisperModel(job.model) == WHISPER_MODEL_QWEN3 && !job.remoteJobId.isNullOrBlank()
 
 internal fun isResumableRemoteWhisper(job: WhisperJobEntity): Boolean =
-    isResumableQwen3Remote(job) || (knownWhisperModel(job.model) == WHISPER_MODEL_QWEN && !job.remoteJobId.isNullOrBlank())
+    isResumableQwen3Remote(job) || (job.model == WHISPER_MODEL_QWEN &&
+        qwenRoute(job.endpoint)?.protocol == AudioProtocol.FILE && !job.remoteJobId.isNullOrBlank())
 
 internal fun canRunWhisperJob(job: WhisperJobEntity): Boolean =
     (job.status == DownloadStatus.QUEUED ||
         (job.status == DownloadStatus.RUNNING && knownWhisperModel(job.model) != WHISPER_MODEL_GEMINI &&
-            (knownWhisperModel(job.model) != WHISPER_MODEL_QWEN3 || isResumableQwen3Remote(job)))) &&
+            (job.model !in setOf(WHISPER_MODEL_QWEN, WHISPER_MODEL_QWEN3) || isResumableRemoteWhisper(job)))) &&
         job.fingerprint.isNotBlank() && (job.localPath != null || isResumableRemoteWhisper(job))
 
 /** 完全在本机运行的听写模型：没有地址和 API Key，模型文件下载到手机里。 */
@@ -97,6 +98,15 @@ internal fun hasActiveOfflineWhisperJob(jobs: List<WhisperJobEntity>, model: Off
 internal fun whisperModelsMatch(stored: String?, requested: String): Boolean =
     knownWhisperModel(stored) == requested
 
+/** A proofread-only or partially merged document is not a complete direct bilingual result. */
+internal fun GeneratedSubtitles.hasCompleteBilingualCues(): Boolean {
+    val revised = revisedCues ?: return false
+    return cues.isNotEmpty() && cues.size == revised.size && cues.indices.all { i ->
+        val item = revised[i]
+        item.startMs == cues[i].startMs && item.endMs == cues[i].endMs && !item.translation.isNullOrBlank()
+    }
+}
+
 internal fun generatedSubtitlesMatch(
     subtitles: GeneratedSubtitles,
     model: String,
@@ -116,7 +126,7 @@ internal fun generatedSubtitlesMatch(
  * 所以按本次请求的模型去掉 `/v1` 再比。本机模型没有地址，双方都是 null 视为同一个。
  */
 internal fun sameWhisperEndpoint(a: String?, b: String?, model: String?): Boolean {
-    if (a == null && b == null) return true
+    if (a == null && b == null) return !isCloudWhisperModel(model)
     val left = canonicalWhisperEndpoint(a, model) ?: return false
     return left == canonicalWhisperEndpoint(b, model)
 }
@@ -124,6 +134,7 @@ internal fun sameWhisperEndpoint(a: String?, b: String?, model: String?): Boolea
 internal fun canonicalWhisperEndpoint(raw: String?, model: String?): String? {
     val base = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
     return when (knownWhisperModel(model)) {
+        WHISPER_MODEL_QWEN -> qwenRoute(base)?.endpoint
         WHISPER_MODEL_QWEN3 -> base.removeSuffix("/v1")
         WHISPER_MODEL_GEMINI -> if ("/models/" in base || base.endsWith("/models")) {
             geminiModelFromEndpoint(raw?.trim())?.let(::geminiWhisperEndpoint)
@@ -131,6 +142,62 @@ internal fun canonicalWhisperEndpoint(raw: String?, model: String?): String? {
         else -> base
     }
 }
+
+// Freeze the protocol with the task, not in a mutable global lookup. The tag is local
+// identity only. Network callers construct their own request paths on the allowlisted origin.
+internal data class QwenRoute(
+    val base: String,
+    val model: String,
+    val pinned: AudioProtocol? = null,
+    val contextAsr: Boolean = model == QWEN_CONTEXT_ASR,
+) {
+    val endpoint: String get() {
+        val root = if (pinned == null) base else "$base/protocol/${pinned.name}"
+        // Changing what background data may leave the device requires a new authorization.
+        val tag = if (contextAsr == (model == QWEN_CONTEXT_ASR)) "" else if (contextAsr) "/context" else "/plain"
+        return "$root$tag/models/$model"
+    }
+    val protocol: AudioProtocol get() = pinned ?: requireNotNull(qwenProtocol(model))
+}
+
+internal fun qwenRoute(endpoint: String?): QwenRoute? {
+    val raw = endpoint?.trim()?.trimEnd('/') ?: QWEN_WHISPER_BASE
+    // Old task and origin records only had the official DashScope host.
+    if (raw == QWEN_WHISPER_BASE || raw == "$QWEN_WHISPER_BASE/v1") {
+        return QwenRoute(QWEN_WHISPER_BASE, QWEN_FILE_MODEL)
+    }
+    val tagged = raw.substringBefore("/models/")
+    val root = tagged.removeSuffix("/context").removeSuffix("/plain")
+    val base = root.substringBefore("/protocol/")
+    val name = raw.substringAfter("/models/", "")
+    if (base !in setOf(QWEN_WHISPER_BASE, QWEN_BEIJING) || !validCatalogId(ModelService.QWEN, name)) return null
+    val route = if (root == base) {
+        if (qwenProtocol(name) == null) return null
+        QwenRoute(base, name)
+    } else {
+        val protocol = AudioProtocol.entries.firstOrNull { it.name == root.substringAfter("/protocol/") } ?: return null
+        if (protocol == AudioProtocol.GEMINI || qwenProtocol(name) != null) return null
+        QwenRoute(base, name, protocol)
+    }
+    if (tagged == root) return route
+    if (route.protocol != AudioProtocol.SHORT) return null
+    return route.copy(contextAsr = tagged.endsWith("/context")).takeIf { it.endpoint == raw }
+}
+
+internal fun effectiveWhisperId(engine: String, endpoint: String?): String = when (engine) {
+    WHISPER_MODEL_GEMINI -> geminiModelFromEndpoint(endpoint).orEmpty()
+    WHISPER_MODEL_QWEN -> qwenRoute(endpoint)?.model.orEmpty()
+    else -> engine
+}
+
+internal fun supportsDirectBilingual(engine: String, endpoint: String?): Boolean =
+    engine == WHISPER_MODEL_GEMINI ||
+        (engine == WHISPER_MODEL_QWEN && qwenRoute(endpoint)?.protocol == AudioProtocol.OMNI)
+
+internal fun directTranslationEnabled(
+    engine: String, endpoint: String?, geminiBilingual: Boolean, qwenBilingual: Boolean,
+): Boolean = supportsDirectBilingual(engine, endpoint) &&
+    (if (engine == WHISPER_MODEL_GEMINI) geminiBilingual else qwenBilingual)
 
 internal fun geminiWhisperEndpoint(rawModel: String?): String? {
     val model = if (rawModel.isNullOrBlank()) GEMINI_DEFAULT_MODEL else normalizeGeminiModel(rawModel) ?: return null
@@ -154,6 +221,7 @@ internal fun officialWhisperBase(model: String?): String? = when (model) {
 internal fun effectiveWhisperBase(model: String?, saved: String?): String? {
     val known = knownWhisperModel(model)
     if (known == WHISPER_MODEL_GEMINI) return geminiWhisperEndpoint(geminiModelFromEndpoint(saved))
+    if (known == WHISPER_MODEL_QWEN && saved?.contains("/models/") == true) return qwenRoute(saved)?.endpoint
     if (isCloudWhisperModel(known)) return officialWhisperBase(known)
     if (isOnDeviceWhisperModel(known)) return null
     return saved?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }

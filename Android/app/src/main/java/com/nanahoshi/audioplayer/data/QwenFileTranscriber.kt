@@ -30,6 +30,7 @@ internal class QwenFileTranscriber(
     root: OkHttpClient = HttpRoots.shared,
 ) {
     private val http = root.newBuilder()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .eventListenerFactory(ProgressNetworkEvents.factory)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.MINUTES)
@@ -43,20 +44,34 @@ internal class QwenFileTranscriber(
         token: String,
         remoteId: String?,
         submittedAt: Long?,
+        model: String = QWEN_FILE_MODEL,
+        route: QwenRoute = QwenRoute(base, model),
+        diagnostics: QwenDiagnostics = QwenDiagnostics(),
+        maxFileBytes: Long = RuleBook.bundled.fileLimit(model),
         onSubmitted: suspend (String, Long) -> Unit,
     ): List<WhisperCue> {
+        if (qwenRoute(route.endpoint) != route || route.protocol != AudioProtocol.FILE ||
+            base != route.base || model != route.model || !token.isValidHttpHeaderValue()
+        ) throw WhisperException(TextRef.Res(R.string.whisper_error_invalid_base))
         val origin = qwenHttpOrigin(base)?.toHttpUrlOrNull() ?: throw WhisperException(TextRef.Res(R.string.whisper_error_invalid_base))
         val taskId = remoteId ?: run {
             if (file == null) throw WhisperException(TextRef.Res(R.string.whisper_audio_missing_download))
-            if (file.length() > QWEN_TEMP_BYTES) throw WhisperException(TextRef.Res(R.string.whisper_error_too_large))
+            if (file.length() > minOf(maxFileBytes, QWEN_TEMP_BYTES)) {
+                qwenFail(if (maxFileBytes < QWEN_TEMP_BYTES) R.string.whisper_error_model_size else R.string.whisper_error_too_large)
+            }
             ticket.progress?.phase(ProgressPhase.UPLOAD_POLICY)
-            val key = upload(policy(origin, ticket, token), file, ticket)
+            diagnostics.phase = QwenPhase.POLICY
+            val policy = policy(origin, ticket, token, model)
+            diagnostics.phase = QwenPhase.UPLOAD
+            val key = upload(policy, file, ticket)
+            diagnostics.phase = QwenPhase.SUBMIT
             ticket.progress?.phase(ProgressPhase.SUBMITTING)
-            submit(origin, "oss://$key", ticket, token).also { id ->
+            submit(origin, "oss://$key", ticket, token, model).also { id ->
                 onSubmitted(id, System.currentTimeMillis())
             }
         }
         if (remoteId != null) ticket.progress?.phase(ProgressPhase.RESTORING_REMOTE)
+        diagnostics.phase = QwenPhase.POLL
         val now = System.currentTimeMillis()
         val remaining = QWEN_POLL_TIMEOUT_MS - (now - (submittedAt ?: now)).coerceAtLeast(0L)
         val resultUrl = if (remaining > 0) {
@@ -65,17 +80,19 @@ internal class QwenFileTranscriber(
             withTimeoutOrNull(15_000L) { poll(origin, taskId, ticket, token, singleQuery = true) }
         } ?: throw WhisperException(TextRef.Res(R.string.whisper_error_timeout))
         ticket.progress?.phase(ProgressPhase.FETCHING_RESULT)
+        diagnostics.phase = QwenPhase.FETCH
         val payload = download(resultUrl, ticket)
+        diagnostics.phase = QwenPhase.VALIDATE
         return cuesFromQwenPayload(payload)
     }
 
-    private suspend fun policy(origin: HttpUrl, ticket: InflightCalls.Ticket, token: String): JsonObject {
+    private suspend fun policy(origin: HttpUrl, ticket: InflightCalls.Ticket, token: String, model: String): JsonObject {
         val url = origin.newBuilder()
             .addPathSegment("api")
             .addPathSegment("v1")
             .addPathSegment("uploads")
             .addQueryParameter("action", "getPolicy")
-            .addQueryParameter("model", QWEN_FILE_MODEL)
+            .addQueryParameter("model", model)
             .build()
         val json = get(url, ticket, token)
         return json.jsonObject("data") ?: throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
@@ -83,6 +100,7 @@ internal class QwenFileTranscriber(
 
     private fun upload(policy: JsonObject, file: File, ticket: InflightCalls.Ticket): String {
         val host = policy.jsonStringOrEmpty("upload_host").toHttpUrlOrNull() ?: throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+        if (!host.isHttps) qwenFail(R.string.qwen_failed)
         val dir = policy.jsonStringOrEmpty("upload_dir").trim().trim('/')
         if (dir.isEmpty()) throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
         val header = file.inputStream().use { input ->
@@ -104,12 +122,12 @@ internal class QwenFileTranscriber(
             .addFormDataPart("file", name, file.asRequestBody(AUDIO.toMediaType()).withUploadProgress(ticket.progress))
             .build()
         execute(Request.Builder().url(host).post(body), ticket, authorize = false) { response ->
-            if (!response.isSuccessful) throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+            if (!response.isSuccessful) qwenReject(QwenReason.HTTP, R.string.whisper_error_failed, http = response.code)
         }
         return key
     }
 
-    private fun submit(origin: HttpUrl, ossUrl: String, ticket: InflightCalls.Ticket, token: String): String {
+    private fun submit(origin: HttpUrl, ossUrl: String, ticket: InflightCalls.Ticket, token: String, model: String): String {
         val url = origin.newBuilder()
             .addPathSegment("api")
             .addPathSegment("v1")
@@ -119,7 +137,7 @@ internal class QwenFileTranscriber(
             .addPathSegment("transcription")
             .build()
         val payload = buildJsonObject {
-            put("model", QWEN_FILE_MODEL)
+            put("model", model)
             putJsonObject("input") {
                 putJsonArray("file_urls") { add(JsonPrimitive(ossUrl)) }
             }
@@ -139,12 +157,12 @@ internal class QwenFileTranscriber(
             token = token,
         ) { response ->
             val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw WhisperException(qwenErrorMessage(text))
+            if (!response.isSuccessful) rejectApiStatus(response.code)
             parseObject(text)
         }
-        val output = json.jsonObject("output") ?: throw WhisperException(qwenErrorMessage(json.toString()))
+        val output = json.jsonObject("output") ?: qwenFail(R.string.qwen_failed)
         val id = output.jsonStringOrEmpty("task_id")
-        if (id.isBlank()) throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+        if (id.isBlank()) qwenReject(QwenReason.MISSING_TASK_ID, R.string.whisper_error_failed)
         return id
     }
 
@@ -159,7 +177,7 @@ internal class QwenFileTranscriber(
             .build()
         while (true) {
             val json = get(url, ticket, token)
-            val output = json.jsonObject("output") ?: throw WhisperException(qwenErrorMessage(json.toString()))
+            val output = json.jsonObject("output") ?: qwenFail(R.string.qwen_failed)
             val status = output.jsonStringOrEmpty("task_status")
             ticket.progress?.phase(when (status) {
                 "PENDING" -> ProgressPhase.REMOTE_PENDING
@@ -174,30 +192,28 @@ internal class QwenFileTranscriber(
                     if (singleQuery) return null
                     delay(2_000)
                 }
+                "FAILED" -> fileTaskFailed()
                 "SUCCEEDED" -> {
                     val result = (output.jsonArray("results")?.getOrNull(0) as? JsonObject)
-                        ?: throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
-                    if (result.jsonString("subtask_status") == "FAILED") {
-                        throw WhisperException(result.jsonString("message")?.takeIf { it.isNotBlank() }?.take(80)?.let(TextRef::Raw) ?: TextRef.Res(R.string.whisper_error_failed))
-                    }
+                        ?: qwenReject(QwenReason.MISSING_RESULT, R.string.whisper_error_failed)
+                    if (result.jsonString("subtask_status") == "FAILED") fileTaskFailed()
                     return result.jsonString("transcription_url")?.takeIf { it.isNotBlank() }
-                        ?: throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+                        ?: qwenReject(QwenReason.INVALID_RESULT_URL, R.string.whisper_error_failed)
                 }
-                else -> {
-                    val result = output.jsonArray("results")?.getOrNull(0) as? JsonObject
-                    val message = result?.jsonString("message")?.takeIf { it.isNotBlank() }
-                        ?: output.jsonString("message")?.takeIf { it.isNotBlank() }
-                    throw WhisperException(message?.take(80)?.let(TextRef::Raw) ?: TextRef.Res(R.string.whisper_error_failed))
-                }
+                else -> qwenReject(QwenReason.UNKNOWN_STATUS, R.string.qwen_failed)
             }
         }
     }
 
+    private fun fileTaskFailed(): Nothing =
+        throw WhisperException(TextRef.Res(R.string.qwen_failed), remoteJobEnded = true)
+
     private fun download(url: String, ticket: InflightCalls.Ticket): String {
-        val parsed = url.toHttpUrlOrNull() ?: throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+        val parsed = url.toHttpUrlOrNull() ?: qwenReject(QwenReason.INVALID_RESULT_URL, R.string.whisper_error_failed)
+        if (!parsed.isHttps) qwenReject(QwenReason.INVALID_RESULT_URL, R.string.qwen_failed)
         return execute(Request.Builder().url(parsed).get(), ticket, authorize = false) { response ->
             val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+            if (!response.isSuccessful) qwenReject(QwenReason.HTTP, R.string.whisper_error_failed, http = response.code)
             text
         }
     }
@@ -209,12 +225,12 @@ internal class QwenFileTranscriber(
         try {
             return call.withResponse { response ->
                 val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) throw WhisperException(qwenErrorMessage(text))
+                if (!response.isSuccessful) rejectApiStatus(response.code)
                 parseObject(text)
             }
         } catch (error: IOException) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            throw WhisperException(TextRef.Res(R.string.whisper_error_connection))
+            qwenReject(qwenTransportReason(error), R.string.whisper_error_connection)
         } finally {
             calls.end(ticket, call)
         }
@@ -239,14 +255,19 @@ internal class QwenFileTranscriber(
             throw error
         } catch (error: IOException) {
             if (call.isCanceled()) throw CancellationException()
-            throw WhisperException(TextRef.Res(R.string.whisper_error_connection))
+            qwenReject(qwenTransportReason(error), R.string.whisper_error_connection)
         } finally {
             calls.end(ticket, call)
         }
     }
 
+    private fun rejectApiStatus(code: Int): Nothing {
+        if (code == 401 || code == 403) qwenReject(QwenReason.AUTH, R.string.whisper_error_auth_failed, http = code)
+        qwenReject(QwenReason.HTTP, R.string.qwen_failed, http = code)
+    }
+
     private fun parseObject(text: String): JsonObject =
-        parseJsonObjectOrNull(text) ?: throw WhisperException(TextRef.Res(R.string.whisper_error_failed))
+        parseJsonObjectOrNull(text) ?: qwenReject(QwenReason.BAD_JSON, R.string.whisper_error_failed)
 
     private companion object {
         const val AUDIO = "application/octet-stream"

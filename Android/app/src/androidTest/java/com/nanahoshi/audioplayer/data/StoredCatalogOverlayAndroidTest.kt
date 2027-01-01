@@ -64,7 +64,7 @@ class StoredCatalogOverlayAndroidTest {
             val db = context.inMemoryDatabase()
             try {
                 val credentials = CredentialStore(context)
-                credentials.saveTranslate(TranslatePlatform.QWEN, "fixture-token", "")
+                credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "fixture-token")
                 val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
                 val starts = Channel<Long>(Channel.UNLIMITED)
                 val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
@@ -828,7 +828,7 @@ class StoredCatalogOverlayAndroidTest {
         var translatorToClose: TranslateCenter? = null
         try {
             val credentials = CredentialStore(context)
-            credentials.saveTranslate(TranslatePlatform.QWEN, "sk-test", "")
+            credentials.saveFixtureTranslation(TranslatePlatform.QWEN, "sk-test")
             val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
             val requests = SubtitleTaskRequests { false }
             val recovery = kotlinx.coroutines.Job().apply { complete() }

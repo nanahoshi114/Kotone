@@ -6,7 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com"
-internal const val GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+internal val GEMINI_DEFAULT_MODEL get() = RuleBook.bundled.whisperDefault(ModelService.GOOGLE)
 
 private val GEMINI_CODE_FENCE = Regex("```[a-zA-Z]*")
 private val GEMINI_ERROR_URL = Regex("""(?i)(?:[a-z][a-z0-9+.-]*://|www\.)[^\s"'<>]+""")
@@ -23,11 +23,9 @@ internal val GEMINI_SAFETY_CATEGORIES = listOf(
 
 internal const val GEMINI_SAFETY_THRESHOLD_RELAXED = "BLOCK_NONE"
 
-internal fun resolveGeminiModel(model: String): String = when (model.lowercase()) {
-    "gemini-2.5-pro" -> GEMINI_DEFAULT_MODEL
-    "gemini-2.5-flash" -> "gemini-3.5-flash-lite"
-    else -> model
-}
+// Do not apply remote replacements to queued tasks or paid requests.
+internal fun resolveGeminiModel(model: String): String =
+    RuleBook.bundled.legacy.googleAliases[model.lowercase()] ?: model
 
 internal fun normalizeGeminiModel(raw: String): String? {
     val stripped = raw.trim().removePrefix("models/")
@@ -39,22 +37,16 @@ internal fun geminiThinkingConfig(
     model: String,
     enabled: Boolean,
     effort: String,
+    policy: GeminiThinkingPolicy = RuleBook.bundled.geminiThinking,
 ): Map<String, Any> {
-    val level = TranslatePlatform.GOOGLE_AI_STUDIO.effortOrDefault(effort)
-    val lower = resolveGeminiModel(model).lowercase()
-    if (lower.startsWith("gemini-2.5-")) {
-        val budget = if (!enabled) {
-            if (lower.startsWith("gemini-2.5-pro")) 1024 else 0
-        } else {
-            when (level) {
-                "low" -> 1024
-                "high" -> 24_576
-                else -> 8192
-            }
-        }
+    val level = if (effort in knownEfforts && effort != "max") effort
+        else TranslatePlatform.GOOGLE_AI_STUDIO.defaultEffort
+    val offBudget = policy.offBudget(resolveGeminiModel(model))
+    if (offBudget != null) {
+        val budget = if (!enabled) offBudget else policy.budgets[level] ?: policy.budgets.getValue("medium")
         return mapOf("thinkingBudget" to budget)
     }
-    return mapOf("thinkingLevel" to if (enabled) level else "low")
+    return mapOf("thinkingLevel" to if (enabled) level else policy.offLevel)
 }
 
 internal val GEMINI_BLOCKED_FINISH_REASONS = setOf(
