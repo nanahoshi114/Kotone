@@ -1,7 +1,7 @@
 # Android 端用户体验与产品逻辑优化详细实施计划（审校终稿）
 
 > **制定与审校日期**：2026-12-12  
-> **前置依据**：[Android 端用户体验与产品逻辑优化初步调研报告](../2026-12-12-android-ux-logic-optimization-report.md)  
+> **前置依据**：[Android 端用户体验与产品逻辑优化初步调研报告](../reports/2026-12-12-android-ux-logic-optimization-report.md)<br>
 > **联合制定与深度审阅**：Antigravity 主控 × Codex `gpt-6.3-astra (high)`（两轮全量源码交叉审计、27 项技术缺陷收敛与契约对齐）  
 > **工程基准**：`Android/app/src/main/java/com/nanahoshi/audioplayer/`（Room `2.8.5` / Schema `v25`、Media3 `1.10.1`、Jetpack Compose）、[`DESIGN.md`](../../../DESIGN.md)、[`AGENTS.md`](../../../AGENTS.md)  
 > **状态说明**：本计划已冻结架构契约与分批顺序，待你下令后按阶段推进编码，目前**未改动任何应用源码**。

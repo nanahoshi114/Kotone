@@ -1,5 +1,7 @@
 # Android 端全量 UI 审校重构、全胶囊按钮统一与播放体验升级实施计划
 
+> 历史文档：固定版本的源码链接指向当时的仓库快照（`e59068f`），不包含未提交改动；行号不适用于当前分支。
+
 ## 1. 目标与现状体检
 
 ### 1.1 全库按钮与组件现状统计
@@ -85,7 +87,7 @@
 
 | 级别 | 核实位置 | 审阅发现的问题 | 本计划采纳的修正方案 |
 | --- | --- | --- | --- |
-| **P0** | [AppGlobalOverlays.kt:111](../../app/src/main/java/com/nanahoshi/audioplayer/AppGlobalOverlays.kt#L111) | 若给所有 `alreadyInLibrary` 剪贴板预览都加「查看详情」，已入库的单 P B 站/YouTube 视频也会被送进 `Routes.onlineWork(workno)`，把 BV/YT ID 当成 RJ 号查询报错 | 仅对具备作品详情页的来源（`ASMR` / `JAPANESE_ASMR` / `dlsiteWork != null`）在 `alreadyInLibrary` 态展示「查看详情」按钮；单 P B 站与 YouTube 已入库时只显示「关闭」 |
+| **P0** | [AppGlobalOverlays.kt:111](https://github.com/nanahoshi114/Kotone/blob/e59068fdccebeba4c0c0e5e4a57577a2b0eab478/Android/app/src/main/java/com/nanahoshi/audioplayer/AppGlobalOverlays.kt#L111) | 若给所有 `alreadyInLibrary` 剪贴板预览都加「查看详情」，已入库的单 P B 站/YouTube 视频也会被送进 `Routes.onlineWork(workno)`，把 BV/YT ID 当成 RJ 号查询报错 | 仅对具备作品详情页的来源（`ASMR` / `JAPANESE_ASMR` / `dlsiteWork != null`）在 `alreadyInLibrary` 态展示「查看详情」按钮；单 P B 站与 YouTube 已入库时只显示「关闭」 |
 | **P0** | [NowPlayingScreen.kt:626](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/NowPlayingScreen.kt#L626) | 固定单行工具坞合并独立「取消定时」按钮后，`SleepTimerDialog` 内原有的取消按钮只负责关弹窗，会导致用户无法关闭生效中的睡眠定时 | 保持底部单定时按钮槽位；定时生效时显示激活态倒计时胶囊，点击打开的 `SleepTimerDialog` 内增加显式破坏性胶囊「取消定时」直连 `cancelSleepTimer()` |
 | **P0** | [AppNavHost.kt:297](../../app/src/main/java/com/nanahoshi/audioplayer/AppNavHost.kt#L297) | 删除 `TabGraphs.Settings` 后，若旧版本挂起在「设置」Tab 的进程被恢复，Navigation 2.10.2 还原 `rememberNavController()` 中已不存在的 `tab/settings` 节点会抛出 `IllegalStateException` | 在 `MainShell.kt` 中用 `key("nav-4tab")` 隔离 4-Tab 导航器状态，覆盖安装时旧栈安全回退至音频库根路由，新版本进程重建堆栈完整保留 |
 | **P1** | [JapaneseAsmrWebBridge.kt:142](../../app/src/main/java/com/nanahoshi/audioplayer/ui/asmr/JapaneseAsmrWebBridge.kt#L142) | JA 验证页顶栏左箭头 `controller.leave(onBack)` 会先遍历 WebView 历史，而右关闭 `×` 直接 `onBack` 一键退出；直接删掉 `×` 会导致进入多层网盘页面后无法一步退出 | 顶栏收敛为：左 `×`（直连 `onBack` 一键退出）+ 右「刷新」；同时 `BackHandler` 仍保留 `controller.leave(onBack)` 逐页回退网页历史 |
@@ -242,7 +244,7 @@ flowchart LR
 ### 阶段 3：播放页旗舰体验升级、MiniPlayer 手势与 4-Tab 全局导航壳重构
 
 #### 5.9 `NowPlayingScreen` 旗舰级重构
-- 修改文件：[NowPlayingScreen.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/NowPlayingScreen.kt)、[PlayerControls.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/PlayerControls.kt)、[SubtitleReader.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/SubtitleReader.kt)、[PlayerDialogs.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/PlayerDialogs.kt)、[AppRoutes.kt](../../app/src/main/java/com/nanahoshi/audioplayer/AppRoutes.kt)。
+- 修改文件：[NowPlayingScreen.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/NowPlayingScreen.kt)、[PlayerControls.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/PlayerControls.kt)、[SubtitleReader.kt](../../app/src/main/java/com/nanahoshi/audioplayer/ui/player/SubtitleReader.kt)、[PlayerDialogs.kt](https://github.com/nanahoshi114/Kotone/blob/e59068fdccebeba4c0c0e5e4a57577a2b0eab478/Android/app/src/main/java/com/nanahoshi/audioplayer/ui/player/PlayerDialogs.kt)、[AppRoutes.kt](../../app/src/main/java/com/nanahoshi/audioplayer/AppRoutes.kt)。
 - **全透明氛围背景与顶栏**：
   - 将 `Routes.NowPlaying` 加入 `isEdgeToEdgeTopRoute`；顶栏设 `containerColor = Color.Transparent` + `.statusBarsPadding()`；
   - 背景基于 `MaterialTheme.colorScheme.primaryContainer` 与 `tertiaryContainer` 绘制双层径向氛围光晕（完全遵循 [ui-and-library.md](../ui-and-library.md) 的封面取色触发限制）。

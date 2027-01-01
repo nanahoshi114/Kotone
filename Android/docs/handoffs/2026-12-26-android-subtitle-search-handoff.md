@@ -8,7 +8,7 @@
 - [`SubtitleSearchRepository`](../../app/src/main/java/com/nanahoshi/audioplayer/data/SubtitleSearchRepository.kt) 负责目录/曲目范围、内容身份、隐藏过滤及组装，默认每轨 5 条、总计 80 条。`jumpToHit` 重新校验身份、可见性、版本、范围和命中文本，再交给播放器。
 - [`SubtitleSearchCache`](../../app/src/main/java/com/nanahoshi/audioplayer/data/SubtitleSearchCache.kt) 串行执行校验与缓存查询：先查足够填满总限额的前缀（默认 16 轨），其后每批 384 轨；派生行未齐全、源失效或不可信时按需重建。[`SubtitleSearchDao`](../../app/src/main/java/com/nanahoshi/audioplayer/data/db/SubtitleDaos.kt) 的 `candidates` 是对归一化文本的 `instr` 分页，不是词元索引。
 - [`SubtitleSearchIndex`](../../app/src/main/java/com/nanahoshi/audioplayer/playback/SubtitleSearchIndex.kt) 保存编辑投影后的未偏移文本及检索键；[`SubtitleSearch`](../../app/src/main/java/com/nanahoshi/audioplayer/playback/SubtitleSearch.kt) 定义 NFKC、简单大小写折叠、双语子串匹配及原文 UTF-16 高亮，是结果语义的参照。
-- 详见[实施计划](./2026-12-23-android-v1.8-implementation-plan.md)：S03a 仅模拟器专项通过、待真机；代码已集成，后续优化未执行，FTS4 未引入。交接与发布验收、设备授权分开记录。
+- 详见[实施计划](../plans/2026-12-23-android-v1.8-implementation-plan.md)：S03a 仅模拟器专项通过、待真机；代码已集成，后续优化未执行，FTS4 未引入。交接与发布验收、设备授权分开记录。
 
 ## 已有数据：只作对照，不混算基线
 

@@ -406,7 +406,7 @@ WP0-B 的文件清单至少包括：`data/TaskProgress.kt`、`TaskProgressCenter
 2. 检查重复 key、占位符数量、`$` 模板、`%%`。`$` 检查必须先剔除 `%N$s`/`%N$d`，否则会把合法的位置参数误报。
 3. 检查所有最终展示/写库文本：不能含 `://`、`res:#`、资源编号；数据库 `error` 只能是哨兵或已解析文本。
 4. 跑完整 Gradle 验证与 `git diff --check`。
-5. 更新 `Android/docs/ui-copy-review-v1.4.md` 顶部实施记录：把“仍有约 300 处”改为本轮完成情况、白名单和测试数。
+5. 更新 `Android/docs/code-review/ui-copy-review-v1.4.md` 顶部实施记录：把“仍有约 300 处”改为本轮完成情况、白名单和测试数。
 6. 把执行结果补记到本文末尾。
 7. 取得安装授权后，运行 `TaskProgressAndroidTest`、`TaskProgressTransferAndroidTest`、`TaskProgressPreviewAndroidTest`、`JaWorkFilesAndroidTest`（含验证占用用例）和 `JapaneseAsmrAndroidTest`；编译通过与实跑结果分别记录。
 8. 4.4 截图复核单列：360 dp 宽，字体 1.0、1.3、2.0，检查任务进度、播放错误、DLsite/JA 下载和合集名称。

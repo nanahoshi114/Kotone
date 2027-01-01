@@ -4,13 +4,13 @@
 
 审查对象：`Android/` 工程当前工作区（含未提交改动）。
 
-对照文档：`Android/docs/ui-copy-review.md`（2026-11-07）。
+对照文档：`Android/docs/code-review/ui-copy-review.md`（2026-11-07）。
 
 说明：本文只记录审阅结果，不修改代码。行号以本次审查时的工作区为准；后续改动会使行号漂移，定位时优先搜索文案原文。路径默认省略前缀 `app/src/main/java/com/nanahoshi/audioplayer/`。
 
 > 实施记录（2026-11-20）：P0 的 12 项和 0.4 的两项术语调整已落到代码；P1 已按 1.1 词表补齐遗留术语，并统一 `contentDescription`（含徽章数量、排序、播放列表播放、对象化「更多」）；P2 已按 2.2 表改写错误文案、按 2.3 补齐空状态下一步，并对长结果使用 `SnackbarDuration.Long`；P3 已处理 4.1–4.3 的静态项（空格、徽章/标题截断、错误详情、对话框按钮长度、状态 `liveRegion`）；P4 第一批已迁移通用动作/状态、通知渠道名和无障碍描述。P4 第二批/第三批已建立 `text/TextRef`（资源 ID + 参数、`Raw`、`Joined`）、`UserFacingError`、`UserFacingException`、`PersistedErrors` 和 `persistedErrorText`，并完成以下范围：`ui/` 全部用户可见中文字面量已清零，按域拆分为 `strings_errors/help/library/download/player/settings/online/bilibili/youtube/playlist/import/notifications/progress.xml`；所有页面、对话框、空状态、长帮助、ViewModel 提示、标签枚举、进度阶段/结果、通知与剪贴板导入的界面文案均改用 `stringResource` 或 `getString`；数据层已迁移 `WhisperClient`、`QwenCues`、`QwenFileTranscriber`、`WorkFolderMatch`、`TaskProgress`/`TaskProgressDisplay`、`DownloadCenter`、`LibraryRepository`、`WhisperCenter`、`TranslateCenter`、`ExternalFileSession`、`AppUpdate`、`ClipboardImportController`、`YouTubeClient`、`BilibiliClient`/`BiliSearch` 及部分服务文案。`compileDebugKotlin`、`compileDebugAndroidTestKotlin`、`assembleDebug` 与 453 个 Debug 单元测试通过。
 
-> 实施记录（2026-11-21）。P4 第二、三批的代码和静态验收已完成，覆盖翻译与听写、DLsite、asmr.one、Japanese ASMR、播放、桌面字幕、通知及在线合集。下载中断、任务取消与超时、等待验证等状态使用固定入库值，展示时解析字符串资源。新增 `strings_dlsite.xml` 和 `strings_japaneseasmr.xml`。本轮静态扫描在 `ui/` 中无中文字符串命中，其他命中为内容数据、固定入库值、内部参数校验及模型提示词等白名单项。Debug 编译、设备测试编译和 APK 构建通过，460 个 Debug 单元测试全部通过。设备测试实跑及 4.4 的 360 dp 截图复核待安装授权。详见[剩余迁移执行记录](plans/2026-11-20-p4-copy-resource-migration-remaining.md#执行记录2026-11-21)。
+> 实施记录（2026-11-21）。P4 第二、三批的代码和静态验收已完成，覆盖翻译与听写、DLsite、asmr.one、Japanese ASMR、播放、桌面字幕、通知及在线合集。下载中断、任务取消与超时、等待验证等状态使用固定入库值，展示时解析字符串资源。新增 `strings_dlsite.xml` 和 `strings_japaneseasmr.xml`。本轮静态扫描在 `ui/` 中无中文字符串命中，其他命中为内容数据、固定入库值、内部参数校验及模型提示词等白名单项。Debug 编译、设备测试编译和 APK 构建通过，460 个 Debug 单元测试全部通过。设备测试实跑及 4.4 的 360 dp 截图复核待安装授权。详见[剩余迁移执行记录](../plans/2026-11-20-p4-copy-resource-migration-remaining.md#执行记录2026-11-21)。
 
 
 > P0–P2 补查记录（2026-11-21）。补齐混选删除、收藏夹重试、整部作品下载摘要、设置、播放列表、剪贴板、视频多选与菜单、播放器、在线作品和文件页的遗留提示。整部作品摘要按实际文件区分新增、已有、保留原版本、未能保存和远端清单中已无的文件。听写地址格式提示与关联失败详情可以显示到用户界面。任务列表区分中断、翻译和润色，超长听写出错信息可打开完整详情；翻译详情保留具体结构原因、服务状态码及清洗后的模型片段。

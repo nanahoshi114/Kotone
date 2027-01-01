@@ -14,6 +14,19 @@
 | `SenseVoiceSmall` | 本机运行 | 离线识别 | 使用 2024-07-17 多语种包，识别语言设为日语 |
 | Parakeet 0.6B 日语（CTC） | 本机运行 | 离线识别 | 使用 NVIDIA 日语模型的 INT8 CTC 导出版本 |
 
+### 任务与配置对照
+
+| 操作 | 提交前需要什么 | 实际处理 |
+| --- | --- | --- |
+| 仅生成字幕 | 可用的听写模型及音频来源 | 只听写。即使打开了双语开关，也不要求翻译密钥。 |
+| 生成字幕和翻译，使用 Gemini 或千问 Omni，且对应的双语开关已开启 | 对应的云端听写配置 | 每段听写直接返回日文和中文，不再调用独立翻译或自动润色。长音频仍可能分成多个请求。 |
+| 生成字幕和翻译，使用其他引擎或关闭了对应的双语开关 | 听写配置和独立翻译配置 | 先听写，再翻译。若听写成功而翻译失败，可[单独重试翻译](#自动翻译失败后的重试)。 |
+| 翻译或润色已有字幕 | 可处理的字幕和独立翻译配置 | 使用当前字幕来源，不重新上传音频。手动绑定不同字幕时，各自的译文按源字幕指纹区分。 |
+
+Gemini 与千问 Omni 的「一次输出日中双语」分别保存，默认开启。[直出判定](../app/src/main/java/com/nanahoshi/audioplayer/data/WhisperModels.kt)按实际引擎和协议执行，不能仅凭平台名判断。千问文件转写、短音频 ASR 和自部署 Qwen3-ASR 都不是 Omni。
+
+**为什么填过密钥仍提示重新选择？** [配置检查](../app/src/main/java/com/nanahoshi/audioplayer/data/CredentialStore.kt)要求当前服务和密钥对应的目录能找到所选型号，且该型号可用于翻译。只填密钥、只保存听写配置或沿用已停用的型号都不够。回到「听写和翻译」核对翻译平台与服务地址，必要时刷新列表，重新选型并保存。[独立翻译和润色](../app/src/main/java/com/nanahoshi/audioplayer/data/TranslateCenter.kt)在检查失败时直接返回，不会启动前台任务或写入排队记录。
+
 ### 云端模型目录
 
 1. 填写密钥后点「模型」下拉框，直接打开「选择模型」弹窗。下拉框中长型号单行省略，弹窗内完整显示、可换行。首次用相应密钥打开时联网。目录按平台、服务地址和密钥的单向摘要隔离。仅在本机保存经校验的型号和归一化的能力证据（含尚未适配的候选），不保存描述、报价、密钥、请求头或完整响应。切换配置时取消旧请求；听写与翻译分别保留草稿，选中后点「保存」才生效。新配置默认使用北京听写服务，旧密钥留在 DashScope，两处密钥的存储键独立，切换服务不带入另一域名的密钥。旧版自定义翻译地址只迁移同源 HTTPS 凭据，跨域名只保留可识别的平台和型号供重新配置。
@@ -85,13 +98,13 @@ adb exec-out run-as com.nanahoshi.audioplayer cat no_backup/qwen-diagnostics/fai
 ### Google AI Studio 听写与直出双语
 
 - **独立凭证与设置入口**：后端模型标识为 `google-ai-studio`，实际型号从已获取目录选择。听写 API Key、模型名及行为选项（「一次输出日中双语」默认开启、「深度思考」默认关闭、「思考强度」默认 `medium`、「放宽安全过滤」默认关闭、「简化语气词」默认开启并在帮助中强烈建议开启）保存在独立偏好键中，与翻译侧 `TranslatePlatform.GOOGLE_AI_STUDIO` 完全隔离，保存、修改或清除任一侧均不影响另一侧。有作品资料时默认自动附带作品标题、当前音轨名、标签和简介（排除声优名单），不再单独提供开关；「设置 → 听写和翻译」中各行为开关的详细说明统一收拢到卡片右上角 `?` 帮助弹窗，保持主界面简洁。选中 `Google AI Studio` 听写且翻译侧已有可用 Key 且与当前听写输入框不一致时，设置页提供「填入翻译 API Key」按钮将翻译 Key 填入听写草稿。
-- **方案 1 `endpoint` 模型名复用**：`whisper_jobs.endpoint` 与字幕 `origin.endpoint` 复用规范化地址 `https://generativelanguage.googleapis.com/models/{model}`，确保不同模型名的听写任务与生成字幕各自独立命中复用。请求「生成字幕和翻译」且开启「一次输出日中双语」时，若已存在同模型地址的纯日文生成字幕（无 `revisedCues` 且非空静音），复用校验会判定为未满足双语要求并重新生成双语字幕；仅请求「生成字幕」时仍可复用。
+- **排队任务的型号**：切换设置中的 Gemini 型号不会改写已排队任务的目标。执行时按队列中的型号解析输出上限、分片限制和可用思考档位，不借用新选型号的能力。这不表示任务保存了密钥或冻结了全部设置。`whisper_jobs.endpoint` 与字幕 `origin.endpoint` 复用规范化地址 `https://generativelanguage.googleapis.com/models/{model}`，确保不同模型名的听写任务与生成字幕各自独立命中复用。请求「生成字幕和翻译」且开启「一次输出日中双语」时，若已存在同模型地址的纯日文生成字幕（无 `revisedCues` 且非空静音），复用校验会判定为未满足双语要求并重新生成双语字幕；仅请求「生成字幕」时仍可复用。
 - **端侧直传、快速解码与流式 Silero VAD 分片封装**：
   - 时长不超过单段加尾合并上限（单语 ≤ 11 分钟、双语 ≤ 7 分钟）且体积 ≤ 16 MiB 的压缩音频（`mp3` / `m4a` / `aac` / `ogg` / `opus` / `webm`；`m4a`/`mp4` 与 `webm` 须通过容器纯音频校验且 WebM 需含 `webm` DocType）直接复用原文件流式上传，不经本地重编码且不删除原文件。
   - 需切分或转码时，未压缩 WAV（16/24/32-bit PCM 与 32-bit IEEE float）走 `WavPcmSource` 纯 JVM 快速读取路径绕过 `MediaCodec`；其余格式通过非阻塞 `AudioPcmReader` 解码并重采样为 16 kHz 音频，双声道按分块相关性混合（正相关均值混合，负相关保留能量较高声道）。
   - 分片优先由 `MediaCodec` 与 `MediaMuxer` 编码为单声道 32 kbps AAC-LC M4A 写入 `cacheDir/gemini-whisper/`；初始化失败时自动回退为 16 位 PCM WAV。单个任务内复用同一 `Vad` 实例（`Vad.reset()`）并通过内存尾部缓冲试探切点：在目标时长（单语 10 分钟、双语 6 分钟）前后各 30 秒搜索窗口内基于双声道较高 Silero VAD 人声概率选择 ≥ 200 ms 停顿或最低概率区间切分，相邻段保留重叠区并将不足尾段合并，跳过接近数字静音（峰值 ≤ 8）的分段。
   - 通过容量为 1 的协程 `Channel` 边分片边上传转录，同时按 `GeminiAudioChunker` 日志记录脱敏预处理吞吐指标。
-- **Files API 断点续传、2 GiB 上限与主动 `DELETE` 清理**：每段单文件上限 2 GiB（`GEMINI_WHISPER_MAX_BYTES`）。通过 `POST /upload/v1beta/files`（`X-Goog-Upload-Protocol: resumable`、`x-goog-api-key` 请求头鉴权且禁用重定向）发起并校验同源 `X-Goog-Upload-URL` 后上传音频分段，随后轮询 `GET /v1beta/files/{id}` 等待状态变为 `ACTIVE`（总超时 5 分钟）。每段结束或任务中止均在 `NonCancellable` 上下文中主动向服务端发送 `DELETE` 清理远端文件，并删除本地分段与临时工作目录。
+- **Files API 上传与清理**：按当前型号的 `maxFileBytes` 检查分段大小，不能把 2 GiB 当作所有型号都可用的额度。通过 `POST /upload/v1beta/files`（`X-Goog-Upload-Protocol: resumable`、`x-goog-api-key` 请求头鉴权且禁用重定向）发起并校验同源 `X-Goog-Upload-URL` 后从偏移 0 上传该段并结束上传。上传会话请求不再附加 API Key；仅在返回 `PROCESSING` 时轮询 `GET /v1beta/files/{id}` 等待状态变为 `ACTIVE`（总超时 5 分钟）。[客户端](../app/src/main/java/com/nanahoshi/audioplayer/data/GeminiAudioTranscriber.kt)在分段结束或取消时尽力用 `DELETE` 清理已登记的远端文件，不保证服务端删除成功。`resumable` 是上传协议，不代表进程退出后能从原偏移继续上传。
 - **SSE 流式推理、滚动剧情接力与 `propertyOrdering` JSON Schema**：调用 `POST /v1beta/models/{model}:streamGenerateContent?alt=sse` 流式接收结果，设置 `responseMimeType = "application/json"` 与含 `propertyOrdering` 的 `responseSchema`（`cues` 在前，单语字段为 `start`、`end`、`text`；双语字段为 `start`、`end`、`japanese`、`chinese`），过滤 `thought: true` 分片，并依据思考配置调整 `thinkingConfig` 与 `maxOutputTokens`（单语 16384 / 32768；双语 24576 / 49152 / 65536）。分段连续听写时除在 `<previous_subtitles>` 附带最近最多 5 条已产出字幕外，非末段还会在顶层 schema 追加可选滚动字段 `context_summary`（150～250 字，解析时清洗并限制 350 字以内，缺失或留空不判失败），经 `<story_context>` 传递给下一段延续场景、人物称呼与专有名词译法；单段直传与已知最后一段自动省略该输出字段，中间遇静音或空字幕分段时保留原有 `<previous_subtitles>` 与 `<story_context>` 不清空；有作品资料时默认自动附带作品背景（排除声优名单）用于专有名词与称呼参考。
 - **一次对话直出日中双语、语气词过滤、缺译文判失败与截断重切**：请求「生成字幕和翻译」且开启「一次输出日中双语」时，在同一次请求直接产出日文与中文并同步写入原始 `cues` 与 `revisedCues`，直接标记翻译完成（`markTranslatedIfActive`），不额外调用翻译平台与自动润色，播放页发起时同步切换显示中文。默认开启「简化语气词」时，系统提示词允许跳过无实质词义的大量连续重复语气词/喘息并精简密集重复短语；关闭时则尽量忠实保留语气重复。客户端重复循环判定按标准化字符长度区分阈值（≤ 4 字短条目需连续 ≥ 12 条或出现 ≥ 16 次且占比 ≥ 50%，常规条目维持连续 ≥ 6 条或出现 ≥ 8 次且占比 ≥ 30%），触发时仅以 `GeminiAudioTranscriber` 标签记录脱敏统计日志（不含字幕正文或路径）。双语模式下若任一条目缺失非空 `chinese` 字段则重试一次，仍缺失即判任务失败（`whisper_error_missing_translation`）。若遇输出截断（`MAX_TOKENS` / `CONTINUATION`）或重复循环且分段超过 2 分钟（`MIN_BISECT_DURATION_MS`），可在中间窗口重切为两段后重试。相邻段重叠区依据文本相似度（≥ 0.65）与时间中点去重，整条保留同一片段的日文与译文。关闭双语时仅输出日文，并在请求翻译时交由配置的独立翻译平台处理。
 - **进程中断标记失败不静默重跑**：进程被系统终止后重新启动时，应用立即清理 `cacheDir/gemini-whisper/` 遗留分段，并将中断的运行中 `Google AI Studio` 任务标记为失败（`SUBTITLE_INTERRUPTED`），不静默重跑已执行过的阶段；排队任务继续等待，失败任务支持手动重试。 [Google Files API](https://aistudio.google.com/api-reference/files)

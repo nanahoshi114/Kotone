@@ -30,9 +30,9 @@ adb emu kill
 
 ## v1.9 第一批：字幕检索测量与存储故障
 
-[S5 五轮对照](plans/2026-12-29-android-v1.9-search-paths.md)使用独立的优化版 QA 包，不是下方 Debug 命令的计时结果。复核本地路径与旧实现的等价性可在 Android 目录运行 `./gradlew :app:testDebugUnitTest --no-configuration-cache --tests 'com.nanahoshi.audioplayer.data.LocalLocatorParityTest'`。
+[S5 五轮对照](reports/2026-12-29-android-v1.9-search-paths.md)使用独立的优化版 QA 包，不是下方 Debug 命令的计时结果。复核本地路径与旧实现的等价性可在 Android 目录运行 `./gradlew :app:testDebugUnitTest --no-configuration-cache --tests 'com.nanahoshi.audioplayer.data.LocalLocatorParityTest'`。
 
-[S6 组合复验](plans/2026-12-29-android-v1.9-search-s6.md)分别测单项和组合，不合并两次采样。两项产品优化已回退，仍保留签名、路径替换和删除失效断言。复核时，在已授权隔离 AVD 上单独运行 `com.nanahoshi.audioplayer.data.SubtitleSearchSnapshotAndroidTest`，并保留分批、存储和完整命中差分回归。该用例使用非空媒体文件表；性能库采用 APP_FILE 绑定，不能据此估计大量附件下的收益。
+[S6 组合复验](reports/2026-12-29-android-v1.9-search-s6.md)分别测单项和组合，不合并两次采样。两项产品优化已回退，仍保留签名、路径替换和删除失效断言。复核时，在已授权隔离 AVD 上单独运行 `com.nanahoshi.audioplayer.data.SubtitleSearchSnapshotAndroidTest`，并保留分批、存储和完整命中差分回归。该用例使用非空媒体文件表；性能库采用 APP_FILE 绑定，不能据此估计大量附件下的收益。
 
 仅在已授权的隔离 AVD 上安装配套 Debug / AndroidTest 包。先核实序列号、AVD 名称、用户与数据分区可用空间（至少 1 GiB），再指定单台设备。默认仍为 8 轨；只传 `kotoneScale=true` 是历史混合组，两个开关一起传才启动完整分场景测量：
 
@@ -43,9 +43,9 @@ adb -s "$AVD_SERIAL" shell am instrument --user "$TEST_USER" -w -r \
   com.nanahoshi.audioplayer.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-在执行前另开终端连续采集本轮 `KotoneScale:I` 日志，不依赖运行结束后的环形缓冲区。核对运行器成功、四档各四组、每组 `i=0..99` 无缺失或重复；不能只看 adb 退出码。源移走/恢复另传 `kotoneEviction=true`，不与规模参数混用。写失败、取消、跳转和 SQLite 限额分别运行同包下的 `SubtitleSearchStorageAndroidTest`、`SubtitleSearchFullDiskAndroidTest`，观察 `KotoneStorage:I`。系统 LOW 状态与写满不是同一条件。详见[分项与故障报告](plans/2026-12-28-android-v1.9-search-study.md)。
+在执行前另开终端连续采集本轮 `KotoneScale:I` 日志，不依赖运行结束后的环形缓冲区。核对运行器成功、四档各四组、每组 `i=0..99` 无缺失或重复；不能只看 adb 退出码。源移走/恢复另传 `kotoneEviction=true`，不与规模参数混用。写失败、取消、跳转和 SQLite 限额分别运行同包下的 `SubtitleSearchStorageAndroidTest`、`SubtitleSearchFullDiskAndroidTest`，观察 `KotoneStorage:I`。系统 LOW 状态与写满不是同一条件。详见[分项与故障报告](reports/2026-12-28-android-v1.9-search-study.md)。
 
-S2 的 `SubtitleSearchBatchAndroidTest` 用 420 轨验证跨批排序、混合身份、隐藏、故障回退、改序和取消。另对 `SubtitleSearchSourceStudyAndroidTest` 单独传 `-e kotoneSourceStudy true`，比较 64 轨独立与共享字幕文件，默认只做 8 轨正确性。每种布局中 `i=0` 为首次建索引，1–10 预热，11–110 正式热查，111 替换与更新，112 更新后查询。全库规模驱动的 `resolvedTracks` 统计本次检索直接解析成功的身份数，不含作品隐藏快照的内部工作。对照和回滚见 [S2 报告](plans/2026-12-28-android-v1.9-search-batching.md)。
+S2 的 `SubtitleSearchBatchAndroidTest` 用 420 轨验证跨批排序、混合身份、隐藏、故障回退、改序和取消。另对 `SubtitleSearchSourceStudyAndroidTest` 单独传 `-e kotoneSourceStudy true`，比较 64 轨独立与共享字幕文件，默认只做 8 轨正确性。每种布局中 `i=0` 为首次建索引，1–10 预热，11–110 正式热查，111 替换与更新，112 更新后查询。全库规模驱动的 `resolvedTracks` 统计本次检索直接解析成功的身份数，不含作品隐藏快照的内部工作。对照和回滚见 [S2 报告](reports/2026-12-28-android-v1.9-search-batching.md)。
 
 ## Wave 1–3 与审查修复回归范围
 
@@ -134,14 +134,14 @@ S2 的 `SubtitleSearchBatchAndroidTest` 用 420 轨验证跨批排序、混合�
 
 ## 第三阶段：真机功能验收
 
-按[验收表](plans/2026-12-26-android-v1.8-device-acceptance.md)准备独立 QA、导入合成样本、记录用户观察和只读核对结果。已核对主机解析与处理链，真机实播逐项另记。**不使用日常应用覆盖安装来验证。** 检索性能后续测试见[交接文档](plans/2026-12-26-android-subtitle-search-handoff.md)，与本次功能验证分开。
+按[验收表](reports/2026-12-26-android-v1.8-device-acceptance.md)准备独立 QA、导入合成样本、记录用户观察和只读核对结果。已核对主机解析与处理链，真机实播逐项另记。**不使用日常应用覆盖安装来验证。** 检索性能后续测试见[交接文档](handoffs/2026-12-26-android-subtitle-search-handoff.md)，与本次功能验证分开。
 
 <a id="external-subtitle-dialog"></a>
 ### 外部字幕选择弹窗（2026-12-26，API 36 隔离模拟器）
 
 - `ui.components.ExternalSubtitleDialogAndroidTest`：保留原弹窗按钮槽布局时 3 例中 2 例失败，普通文件名下副本按钮为 192.33–240.33 dp，取消按钮为 196.33–244.33 dp，垂直重叠约 44 dp。改为同列滚动后，360×800 dp 竖屏和 800×360 dp 横屏分别在系统字号 1×、2× 下执行，每种配置 3/3 通过（12 次执行，不是 12 个独立测试）。
 - 检查长文件名、按钮行间距（设计值 8 dp）、至少 48 dp 高的触控区、滚动后实际点击与回调分派、忙碌时禁用。另跑 `SubtitleBindingAndroidTest`、`SubtitleEditUiAndroidTest`、`SubtitleCueEditsAndroidTest` 共 38/38 通过。本次仅定向复验，未重跑全量。
-- 模拟器验证的是组件及独立 QA 调试包的更新、启动；真机文件选择器与实际绑定的结果见[第三阶段验收记录](plans/2026-12-26-android-v1.8-device-acceptance.md)。
+- 模拟器验证的是组件及独立 QA 调试包的更新、启动；真机文件选择器与实际绑定的结果见[第三阶段验收记录](reports/2026-12-26-android-v1.8-device-acceptance.md)。
 
 <a id="player-playlist"></a>
 ### 播放页加入播放列表（2026-12-26，API 36 隔离模拟器）
@@ -153,7 +153,7 @@ S2 的 `SubtitleSearchBatchAndroidTest` 用 420 轨验证跨批排序、混合�
 <a id="phase4"></a>
 ## v1.8 第四阶段最终回归（2026-12-27）
 
-相对 `android-1.7` 的[增量审查及修复记录](plans/2026-12-26-android-v1.8-phase4-handoff.md)。在 Android 目录依次执行以下两条命令，均退出 0：
+相对 `android-1.7` 的[增量审查及修复记录](handoffs/2026-12-26-android-v1.8-phase4-handoff.md)。在 Android 目录依次执行以下两条命令，均退出 0：
 
 ```sh
 ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug :app:lintDebug --continue --no-configuration-cache --offline --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8'
@@ -301,7 +301,7 @@ API 36 隔离模拟器，800×360dp 横屏，使用同一份 AndroidTest 对照�
 - 搜索（修复字幕前的 Debug，搜索组件此后未改）：360dp 离线进入作品页，输入框下的「标签:ASMR」「声优:Alice」文字节点宽度分别为 122、109 px（密度 2），缩略截图确认文字及关闭图标同时可见。点标签只移除标签。2× 字号输入长社团名，横向滚动后名称省略、关闭图标完整，移除后声优保留。未验证联网搜索结果。
 - 布局（同一版）：360dp、2× 字号可切换四个 Tab。640×320dp 扣除顶部 24dp、底部 32dp 后高度不足 280dp，保持单栏；800×360dp 为紧凑双栏，无字幕时默认队列，可切到字幕空态，左栏可打开调音并滚动至五键。840×600dp 左侧挖孔占 45dp，净宽 795dp，保留底栏；1280×800dp 深色下四项侧栏、唯一迷你播放器、设置返回正常。
 - 字幕（草稿修复版）：合成 65 分钟 M4B 配双语 LRC。旧版双栏输入、窄屏续写后旋回会出现双栏旧稿。修复后在 1280×800dp 深色下打开原文编辑并唤起键盘，360×800dp 续写，转 800×360dp 再回到 1280×800dp，最新草稿和保存按钮都在。检索命中 195 条，选中第 2 条，切到队列再返回并转窄屏，仍为第 2 条。媒体会话尾号 6，抽样均为 PLAYING，同曲位置由 443665 ms 增至 594122 ms；不代表听感验证。
-- [前轮补测](plans/2026-12-27-android-v1.8-g10-handoff.md)：减动效下队列拖动、移除、清空取消、替换撤销和调轴通过；本地、在线、分 P、合集离线探针 4/4（不计入全量，非真实联网）。
+- [前轮补测](handoffs/2026-12-27-android-v1.8-g10-handoff.md)：减动效下队列拖动、移除、清空取消、替换撤销和调轴通过；本地、在线、分 P、合集离线探针 4/4（不计入全量，非真实联网）。
 - 键盘修复版：800×360dp，1× 原文输入取消；2× 译文修改保存后搜索命中 1/1，原文输入后横竖屏往返保留草稿并可取消。以上操作及系统分屏在首次修复版验证；最终包在 2× 字号下另验提示、按钮和译文保存回读。Gboard 正常上边界 y=242px，最终包译文框 y=72–220px、两按钮触控区 y=127–234px（密度 2）。首次更改字号出现系统键盘提示时仅余 10dp 安全高度，需先关闭 Gboard 的提示；这不是应用可控的 48dp 操作区。
 - 首次键盘修复版系统分屏：在 1280×800dp 上通过最近任务将应用与系统设置并排，确认两者均为 multi-window。播放页窗口从 1202px 拉宽到 2157px，再缩回并恢复全屏。阅读区单栏与双栏切换后仍可见已改译文；同一媒体会话尾号 2，抽样播放位置 265991 → 302067 → 332086 ms。
 - 触控和无障碍：最终版 800×360dp、2× 字号下，编辑框与两按钮点击区域均至少 48dp，紧凑图标按钮的无障碍名称及禁用态由仪器测试覆盖。阅读器部分节点的 UI 树可见边界不足 48dp，不能据此判定全部命中区。字幕操作按钮距中心上下各 22dp 点按均可展开菜单。TalkBack 需允许完全控制设备，未授权；建议由用户开启，右滑检查阅读顺序、按钮名称与禁用状态，双击确认能取消或保存。
@@ -465,6 +465,11 @@ API 37 ARM64 独立 AVD，密度 320dpi，系统动画缩放 0，横屏 800×360
 - **本轮全量**：JVM 1305/1305；Lint 0 错误、191 警告、7 提示，与 P3 等级、规则及文件分布一致。API 37、420dpi、1×、飞行模式、局域网权限未授予，1080×2400 和 2400×1080 未筛选仪器测试各 299/299，与 P3 按方法核对，无新增跳过。
 
 ## 云端模型目录与千问分片回归
+
+[2027-01-02 专项回归记录](reports/2027-01-02-whisper-translation-regression.md)列出两版系统逐类结果、窄屏及横屏复测和验证边界。
+
+- `WhisperCenterAndroidTest#geminiDirectBilingualPublishesOnceAndCleansUpWithoutTranslationCredentials` 用合成 WAV 和拦截器验证 Gemini 双语必填字段、单段只生成一次、日中字幕落盘、翻译状态及远端清理请求。不使用在线账号。
+- 单独执行 `SubtitleBindingAndroidTest` 和 `StoredCatalogOverlayAndroidTest` 时，不得依赖之前用例留下的翻译配置。测试须在隔离偏好中准备模拟密钥、模型目录和所选型号，确认 `hasTranslate()` 后再等待服务启动。
 
 - [千问听写失败诊断](whisper-api.md#千问听写失败诊断)：`QwenDiagnosticsTest` 核对流式结束、JSON、严格时间边界、复读、ASR 容差、隐私、取消、写入失败和日志上限。模拟器使用 `WhisperCenterAndroidTest#omniSecondChunkFailurePersistsWithoutChangingCheckpointOrRetry`，用合成 WAV 和本地模拟 SSE 让第二片末条越界 1 ms，核对失败提示、私有日志、原断点、重试只发送第二片且原日志保留；同类 `shortAsrIncompleteSentenceAndUnwritableLogLeaveTheSameFailure` 检查短音频 ASR 的未结束语句和日志目录不可写时的错误隔离，`fileRetryOnlyResubmitsAfterConfirmedFailure` 检查文件转写轮询失败和多次尝试。测试结束自动移除隔离目录，不读取真实密钥。
 

@@ -2,7 +2,7 @@
 
 ## Context
 
-`Android/docs/ui-copy-review-v1.4.md` 的 P4 第一批已完成：通用动作/状态、通知渠道名、无障碍描述已进入 `res/values/strings.xml`。第二批（错误提示、空状态、长帮助）和第三批（其余一次性文案）尚未完成，原因是大量文案产生在 `ViewModel`、Service、Repository 和纯客户端中，无法直接使用 `stringResource`；同时 Room 的三个 `error` 列、SQL 中的中文状态值和现有字符串比较会受影响。
+`Android/docs/code-review/ui-copy-review-v1.4.md` 的 P4 第一批已完成：通用动作/状态、通知渠道名、无障碍描述已进入 `res/values/strings.xml`。第二批（错误提示、空状态、长帮助）和第三批（其余一次性文案）尚未完成，原因是大量文案产生在 `ViewModel`、Service、Repository 和纯客户端中，无法直接使用 `stringResource`；同时 Room 的三个 `error` 列、SQL 中的中文状态值和现有字符串比较会受影响。
 
 本轮目标是在不改数据库结构和任务行为的前提下，把剩余用户可见中文迁移到资源文件，并建立数据层到 UI 的文案映射。
 
@@ -347,7 +347,7 @@ Key 使用 `screen_component_purpose`，例如：
 1. 全局搜索残留中文，逐项确认属于白名单。
 2. 检查 XML 占位符数量、重复 key、`$` 模板残留。
 3. 运行完整验证和 `lintDebug`。
-4. 更新 `Android/docs/ui-copy-review-v1.4.md` 的实施记录，注明 P4 第二、三批完成情况和未执行项。
+4. 更新 `Android/docs/code-review/ui-copy-review-v1.4.md` 的实施记录，注明 P4 第二、三批完成情况和未执行项。
 
 ## 测试策略
 
