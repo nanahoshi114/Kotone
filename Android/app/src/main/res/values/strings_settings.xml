@@ -117,8 +117,6 @@
     <string name="settings_clear_whisper_message_with_model">将清除「%1$s」保存的 API Key 和模型名（%2$s）。听写模型选择会保留。</string>
     <string name="settings_clear_translate_message">将清除「%1$s」保存的 API Key 和模型名（%2$s）。</string>
     <string name="settings_address_label">地址</string>
-    <string name="settings_model_name_optional">模型名（可选）</string>
-    <string name="settings_model_default_hint">留空使用 %1$s</string>
     <string name="settings_deep_thinking">深度思考</string>
     <string name="settings_thinking_effort">思考强度</string>
     <string name="settings_google_relax_safety">放宽安全过滤</string>
@@ -133,7 +131,7 @@
     <string name="settings_unconfigured">未配置</string>
     <string name="settings_model_in_use">%1$s 正在使用，请先中止对应任务，等当前片段结束后再删除</string>
     <string name="settings_model_start_failed">无法启动后台模型下载，请回到设置页重试</string>
-    <string name="settings_model_label">模型或平台</string>
+    <string name="settings_model_label">平台</string>
     <string name="settings_platform_label">平台</string>
     <string name="settings_base_required">需要填写服务地址</string>
     <string name="settings_model_not_downloaded">模型尚未下载。下载并安装后约占用 %1$d MiB，之后可以离线听写。</string>
@@ -146,14 +144,14 @@
     <string name="settings_download_failed">下载失败：%1$s</string>
     <string name="settings_choose_model_source">选择模型下载来源</string>
     <string name="settings_model_size_summary">下载 %1$d MiB · 安装后占用 %2$d MiB</string>
-    <string name="settings_platform_qwen">千问 AI 平台</string>
+    <string name="settings_platform_qwen">千问AI平台</string>
     <string name="settings_platform_deepseek">DeepSeek</string>
     <string name="settings_platform_google_ai_studio">Google AI Studio</string>
     <string name="settings_effort_low">低</string>
     <string name="settings_effort_medium">中</string>
     <string name="settings_effort_high">高</string>
     <string name="settings_effort_max">最高</string>
-    <string name="settings_model_qwen_audio">qwen-audio-3.1-asr</string>
+    <string name="settings_model_qwen_audio">千问AI平台</string>
     <string name="settings_model_qwen3">Qwen3-ASR</string>
     <string name="settings_model_sensevoice">SenseVoiceSmall</string>
     <string name="settings_model_parakeet">Parakeet 0.6B 日语（CTC）</string>
@@ -169,7 +167,7 @@
     <string name="settings_whisper_path_on_device_title">本机离线</string>
     <string name="settings_whisper_path_on_device_desc">SenseVoice / Parakeet · 下载模型后完全离线运行，不上传音频</string>
     <string name="settings_whisper_path_cloud_title">云端大模型</string>
-    <string name="settings_whisper_path_cloud_desc">千问 / Gemini · 填写 API Key 即可识别，每次上传前都会二次确认</string>
+    <string name="settings_whisper_path_cloud_desc">千问 / Gemini · 填写 API Key 后选择模型，上传前需确认</string>
     <string name="settings_whisper_path_lan_title">局域网自部署</string>
     <string name="settings_whisper_path_lan_desc">Qwen3-ASR · 连接局域网或本机服务，需填写服务地址并授权本地网络</string>
     <string name="settings_whisper_path_selected">当前路径</string>

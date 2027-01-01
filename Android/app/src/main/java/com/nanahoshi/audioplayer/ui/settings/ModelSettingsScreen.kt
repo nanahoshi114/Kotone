@@ -63,7 +63,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.nanahoshi.audioplayer.data.GEMINI_DEFAULT_MODEL
+import com.nanahoshi.audioplayer.data.AudioProtocol
+import com.nanahoshi.audioplayer.data.ModelService
+import com.nanahoshi.audioplayer.data.ModelControls
+import com.nanahoshi.audioplayer.data.ThinkingMode
+import com.nanahoshi.audioplayer.data.QwenOmniThinking
+import com.nanahoshi.audioplayer.data.effortOrDefault
+import com.nanahoshi.audioplayer.data.options
+import com.nanahoshi.audioplayer.data.parameters
 import com.nanahoshi.audioplayer.data.SENSE_VOICE_MODEL
 import com.nanahoshi.audioplayer.data.ModelDownloadSource
 import com.nanahoshi.audioplayer.data.OfflineModelDownloadService
@@ -75,10 +82,8 @@ import com.nanahoshi.audioplayer.data.TranslatePlatform
 import com.nanahoshi.audioplayer.data.WHISPER_MODEL_GEMINI
 import com.nanahoshi.audioplayer.data.WHISPER_MODEL_QWEN
 import com.nanahoshi.audioplayer.data.WHISPER_MODEL_QWEN3
-import com.nanahoshi.audioplayer.data.geminiWhisperEndpoint
 import com.nanahoshi.audioplayer.data.isCloudWhisperModel
 import com.nanahoshi.audioplayer.data.isOnDeviceWhisperModel
-import com.nanahoshi.audioplayer.data.normalizeGeminiModel
 import com.nanahoshi.audioplayer.data.whisperModelLabel
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
@@ -167,25 +172,29 @@ fun ModelSettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        if (viewModel.whisperModel == WHISPER_MODEL_QWEN) {
+                            SettingsOptionDropdown(
+                                label = stringResource(R.string.catalog_service),
+                                valueText = viewModel.whisperBase.removePrefix("https://"),
+                                options = listOf(ModelService.BEIJING, ModelService.DASHSCOPE),
+                                optionText = { it.origin.removePrefix("https://") },
+                                onSelect = {
+                                    showWhisperToken = false
+                                    viewModel.selectQwenService(it)
+                                },
+                            )
+                        }
                         SecretTextField(
                             value = viewModel.whisperToken,
-                            onValueChange = { viewModel.whisperToken = it },
+                            onValueChange = viewModel::editWhisperKey,
                             label = stringResource(R.string.settings_api_key_label),
                             visible = showWhisperToken,
                             onToggleVisible = { showWhisperToken = !showWhisperToken },
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         )
-                        if (viewModel.whisperModel == WHISPER_MODEL_GEMINI) {
-                            OutlinedTextField(
-                                value = viewModel.whisperModelName,
-                                onValueChange = { viewModel.whisperModelName = it },
-                                label = { Text(stringResource(R.string.settings_model_name_optional)) },
-                                supportingText = {
-                                    Text(stringResource(R.string.settings_model_default_hint, GEMINI_DEFAULT_MODEL))
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            )
+                        ModelService.whisper(viewModel.whisperModel, viewModel.whisperBase)?.let { service ->
+                            CloudModelPicker(viewModel.requests, service, viewModel.whisperToken,
+                                viewModel.whisperModelName, whisper = true) { viewModel.whisperModelName = it }
                         }
                         FlowRow(
                             Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -222,22 +231,28 @@ fun ModelSettingsScreen(
                         platform = viewModel.translatePlatform,
                         onPlatform = viewModel::selectTranslatePlatform,
                     )
+                    if (viewModel.translatePlatform == TranslatePlatform.QWEN) {
+                        SettingsOptionDropdown(
+                            label = stringResource(R.string.catalog_service),
+                            valueText = viewModel.translateService.origin.removePrefix("https://"),
+                            options = listOf(ModelService.QWEN, ModelService.BEIJING),
+                            optionText = { it.origin.removePrefix("https://") },
+                            onSelect = {
+                                showTranslateToken = false
+                                viewModel.selectTranslationService(it)
+                            },
+                        )
+                    }
                     SecretTextField(
                         value = viewModel.translateToken,
-                        onValueChange = { viewModel.translateToken = it },
+                        onValueChange = viewModel::editTranslateKey,
                         label = stringResource(R.string.settings_api_key_label),
                         visible = showTranslateToken,
                         onToggleVisible = { showTranslateToken = !showTranslateToken },
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
-                    OutlinedTextField(
-                        value = viewModel.translateModel,
-                        onValueChange = { viewModel.translateModel = it },
-                        label = { Text(stringResource(R.string.settings_model_name_optional)) },
-                        supportingText = { Text(stringResource(R.string.settings_model_default_hint, viewModel.translatePlatform.defaultModel)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    )
+                    CloudModelPicker(viewModel.requests, viewModel.translateService,
+                        viewModel.translateToken, viewModel.translateModel, whisper = false) { viewModel.translateModel = it }
                     FlowRow(
                         Modifier.fillMaxWidth().padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -298,6 +313,28 @@ fun ModelSettingsScreen(
                         exit = advancedExit,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            viewModel.draftOmniControls()?.let { controls ->
+                                SettingsCard(
+                                    title = stringResource(R.string.settings_whisper_behavior_title),
+                                    helpDescription = stringResource(R.string.a11y_whisper_behavior_help),
+                                    onHelp = { activeHelp = ModelHelpTopic.QWEN_BEHAVIOR },
+                                ) {
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_whisper_gemini_bilingual),
+                                        checked = viewModel.qwenBilingual,
+                                        onCheckedChange = viewModel::changeQwenBilingual,
+                                    )
+                                    val thinking = viewModel.qwenThinking(controls)
+                                    ModelThinkingSettings(
+                                        controls = controls,
+                                        platform = TranslatePlatform.QWEN,
+                                        checked = thinking.enabled == true,
+                                        effort = thinking.effort.orEmpty(),
+                                        toggle = viewModel::setQwenThinking,
+                                        select = viewModel::setQwenEffort,
+                                    )
+                                }
+                            }
                             if (viewModel.whisperModel == WHISPER_MODEL_GEMINI) {
                                 SettingsCard(
                                     title = stringResource(R.string.settings_whisper_behavior_title),
@@ -309,18 +346,15 @@ fun ModelSettingsScreen(
                                         checked = viewModel.whisperGeminiBilingual,
                                         onCheckedChange = viewModel::setWhisperGeminiBilingual,
                                     )
-                                    SettingsInlineSwitchRow(
-                                        title = stringResource(R.string.settings_deep_thinking),
+                                    ModelThinkingSettings(
+                                        controls = viewModel.geminiControls(),
+                                        platform = TranslatePlatform.GOOGLE_AI_STUDIO,
+                                        fallbackOptions = viewModel.fallbackOptions(TranslatePlatform.GOOGLE_AI_STUDIO),
                                         checked = viewModel.whisperGeminiThinking,
-                                        onCheckedChange = viewModel::setWhisperGeminiThinking,
+                                        effort = viewModel.whisperGeminiEffort,
+                                        toggle = viewModel::setWhisperGeminiThinking,
+                                        select = viewModel::setWhisperGeminiEffort,
                                     )
-                                    if (viewModel.whisperGeminiThinking) {
-                                        ThinkingEffortOptions(
-                                            efforts = TranslatePlatform.GOOGLE_AI_STUDIO.efforts,
-                                            selectedEffort = viewModel.whisperGeminiEffort,
-                                            onSelect = viewModel::setWhisperGeminiEffort,
-                                        )
-                                    }
                                     SettingsInlineSwitchRow(
                                         title = stringResource(R.string.settings_google_relax_safety),
                                         checked = viewModel.whisperGeminiRelaxSafety,
@@ -347,18 +381,15 @@ fun ModelSettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
-                                SettingsInlineSwitchRow(
-                                    title = stringResource(R.string.settings_deep_thinking),
+                                ModelThinkingSettings(
+                                    controls = viewModel.translationControls(),
+                                    platform = viewModel.activeTranslatePlatform,
+                                    fallbackOptions = viewModel.fallbackOptions(viewModel.activeTranslatePlatform),
                                     checked = viewModel.translateThinking,
-                                    onCheckedChange = viewModel::setThinking,
+                                    effort = viewModel.translateEffort,
+                                    toggle = viewModel::setThinking,
+                                    select = viewModel::setEffort,
                                 )
-                                if (viewModel.translateThinking) {
-                                    ThinkingEffortOptions(
-                                        efforts = viewModel.activeTranslatePlatform.efforts,
-                                        selectedEffort = viewModel.translateEffort,
-                                        onSelect = viewModel::setEffort,
-                                    )
-                                }
                                 if (viewModel.activeTranslatePlatform == TranslatePlatform.GOOGLE_AI_STUDIO) {
                                     SettingsInlineSwitchRow(
                                         title = stringResource(R.string.settings_google_relax_safety),
@@ -404,14 +435,14 @@ fun ModelSettingsScreen(
     if (confirmClearWhisper) {
         val model = stringResource(whisperModelLabelRes(viewModel.whisperModel) ?: R.string.settings_model_sensevoice)
         val address = viewModel.savedWhisperBase()
-        val savedGeminiModel = viewModel.savedWhisperModelName()
+        val savedModelName = viewModel.savedWhisperModelName()
         ConfirmActionDialog(
             title = stringResource(R.string.settings_clear_title),
             message = when {
-                viewModel.whisperModel == WHISPER_MODEL_GEMINI && savedGeminiModel != null -> stringResource(
+                savedModelName != null -> stringResource(
                     R.string.settings_clear_whisper_message_with_model,
                     model,
-                    savedGeminiModel,
+                    savedModelName,
                 )
                 viewModel.whisperModel == WHISPER_MODEL_GEMINI ->
                     stringResource(R.string.settings_clear_whisper_message_no_address, model)
@@ -461,35 +492,131 @@ private fun SaveStatus(modified: Boolean, configured: Boolean) {
 class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
     private val credentials = graph.credentials
+    internal val requests = CatalogRequests(credentials.catalog, viewModelScope)
+    var qwenBilingual by mutableStateOf(credentials.whisperQwenBilingual())
+        private set
+
+    fun changeQwenBilingual(enabled: Boolean) {
+        credentials.saveWhisperQwenBilingual(enabled)
+        qwenBilingual = enabled
+    }
+
+    internal fun selectQwenService(service: ModelService) {
+        if (whisperBase == service.origin) return
+        requests.detach(true)
+        whisperBase = service.origin
+        val saved = credentials.whisperService(WHISPER_MODEL_QWEN) == service
+        whisperToken = if (saved) storedWhisperToken(whisperModel) else ""
+        whisperModelName = if (saved) storedWhisperModelName(whisperModel) else ""
+    }
+
+    fun editWhisperKey(key: String) {
+        requests.detach(true)
+        whisperToken = key
+        if (isCloudWhisperModel(whisperModel)) whisperModelName = ""
+    }
+
+    fun editTranslateKey(key: String) {
+        requests.detach(false)
+        translateToken = key
+        translateModel = ""
+    }
+
+    internal fun draftOmniControls(): ModelControls? {
+        if (whisperModel != WHISPER_MODEL_QWEN) return null
+        val service = ModelService.whisper(whisperModel, whisperBase) ?: return null
+        return requests.directory(service.scope(whisperToken), service)?.models
+            ?.find { it.id == whisperModelName && it.audio == AudioProtocol.OMNI }?.parameters(service)
+    }
+
+    private var qwenThinkingRevision by mutableIntStateOf(0)
+
+    internal fun qwenThinking(controls: ModelControls): QwenOmniThinking {
+        qwenThinkingRevision
+        return credentials.qwenOmniThinking(whisperModelName, controls)
+    }
+
+    fun setQwenThinking(enabled: Boolean) {
+        credentials.saveQwenOmniThinking(whisperModelName, enabled)
+        qwenThinkingRevision++
+    }
+
+    fun setQwenEffort(effort: String) {
+        credentials.saveQwenOmniEffort(whisperModelName, effort)
+        qwenThinkingRevision++
+    }
+
+    internal fun geminiControls(): ModelControls? =
+        requests.directory(ModelService.GOOGLE.scope(whisperToken), ModelService.GOOGLE)?.models?.find { it.id == whisperModelName }
+            ?.parameters(ModelService.GOOGLE)
+
+    internal fun translationControls(): ModelControls? {
+        // Advanced settings describe the saved platform, never the unsaved draft.
+        translateGoogleTokenVersion
+        requests.activeVersion()
+        return credentials.translationProfile(activeTranslatePlatform)?.parameters(ModelService.translation(activeTranslatePlatform))
+    }
+
     internal fun offlineModel(model: OfflineWhisperModel) = graph.offlineWhisperModels.getValue(model)
     var whisperModel by mutableStateOf(credentials.resolvedWhisperModel())
     var whisperBase by mutableStateOf(storedWhisperBase(whisperModel))
     var whisperToken by mutableStateOf(storedWhisperToken(whisperModel))
-    var whisperModelName by mutableStateOf(storedWhisperModelName(whisperModel))
-    var whisperSaved by mutableStateOf(credentials.hasWhisper(whisperModel))
         private set
+    var whisperModelName by mutableStateOf(storedWhisperModelName(whisperModel))
+    val whisperSaved: Boolean
+        get() {
+            if (whisperModified || whisperToken.isBlank()) return false
+            val service = ModelService.whisper(whisperModel, whisperBase) ?: return whisperBase.isNotBlank()
+            return whisperModelName in requests.options(service.scope(whisperToken), service, true).orEmpty()
+        }
     private val _whisperGeminiBilingual = mutableStateOf(credentials.whisperGeminiBilingual())
     val whisperGeminiBilingual: Boolean by _whisperGeminiBilingual
-    private val _whisperGeminiThinking = mutableStateOf(credentials.whisperGeminiThinking())
-    val whisperGeminiThinking: Boolean by _whisperGeminiThinking
-    private val _whisperGeminiEffort = mutableStateOf(credentials.whisperGeminiEffort())
-    val whisperGeminiEffort: String by _whisperGeminiEffort
+    private var thinkingRevision by mutableIntStateOf(0)
+    val whisperGeminiThinking: Boolean get() {
+        thinkingRevision
+        return credentials.whisperGeminiThinking(geminiControls())
+    }
+    val whisperGeminiEffort: String get() {
+        thinkingRevision
+        return credentials.whisperGeminiEffort(geminiControls())
+    }
     private val _whisperGeminiRelaxSafety = mutableStateOf(credentials.whisperGeminiRelaxSafety())
     val whisperGeminiRelaxSafety: Boolean by _whisperGeminiRelaxSafety
     private val _whisperGeminiSimplifyFillers = mutableStateOf(credentials.whisperGeminiSimplifyFillers())
     val whisperGeminiSimplifyFillers: Boolean by _whisperGeminiSimplifyFillers
     var translatePlatform by mutableStateOf(credentials.translatePlatform())
+    internal var translateService by mutableStateOf(credentials.translationService(translatePlatform))
+        private set
     var activeTranslatePlatform by mutableStateOf(credentials.translatePlatform())
         private set
     var translateToken by mutableStateOf(credentials.translateToken(translatePlatform).orEmpty())
-    var translateModel by mutableStateOf(credentials.translateModelInput(translatePlatform))
-    var translateSaved by mutableStateOf(credentials.hasTranslate())
         private set
+    var translateModel by mutableStateOf(storedTranslation(translatePlatform))
+    val translateSaved: Boolean
+        get() {
+            if (translateModified || translateToken.isBlank()) return false
+            val id = translateService.scope(translateToken)
+            return translateModel in requests.options(id, translateService, false).orEmpty()
+        }
     private var translateGoogleTokenVersion by mutableIntStateOf(0)
-    var translateThinking by mutableStateOf(graph.credentials.translateThinking())
-        private set
-    var translateEffort by mutableStateOf(graph.credentials.translateEffort(credentials.translatePlatform()))
-        private set
+    val translateThinking: Boolean get() {
+        thinkingRevision
+        translateGoogleTokenVersion
+        requests.activeVersion()
+        return credentials.translateThinking()
+    }
+    val translateEffort: String get() {
+        thinkingRevision
+        translateGoogleTokenVersion
+        requests.activeVersion()
+        return credentials.translateEffort(activeTranslatePlatform)
+    }
+
+    internal fun fallbackOptions(platform: TranslatePlatform): List<TranslateEffort> {
+        requests.activeVersion()
+        return platform.fallbackOptions(credentials.catalog.rules.current())
+    }
+
     var translateGoogleRelaxSafety by mutableStateOf(graph.credentials.translateGoogleRelaxSafety())
         private set
     var translateAutoPolish by mutableStateOf(graph.credentials.translateAutoPolish())
@@ -506,14 +633,14 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     private var whisperBaseline by mutableStateOf(persistedWhisperBaseline())
     private var translateBaseline by mutableStateOf(persistedTranslateBaseline())
     private data class WhisperDraft(val base: String, val token: String, val modelName: String)
-    private data class TranslateDraft(val token: String, val model: String)
+    private data class TranslateDraft(val service: ModelService, val token: String, val model: String)
     // 切换模型/平台但尚未保存时保留各自的编辑内容，避免下一次切换丢失输入。
     private val whisperDrafts = KeyedDraft<String, WhisperDraft>()
     private val translateDrafts = KeyedDraft<TranslatePlatform, TranslateDraft>()
     val whisperModified: Boolean
         get() = whisperBaseline.isModified(whisperModel, whisperBase, whisperToken, whisperModelName)
     val translateModified: Boolean
-        get() = translateBaseline.isModified(translatePlatform.name, translateToken, translateModel)
+        get() = translateBaseline.isModified(translateService.name, translateToken, translateModel)
     val canFillTranslateGoogleKey: Boolean
         get() {
             translateGoogleTokenVersion
@@ -523,14 +650,24 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
             return translateKey != whisperToken.trim()
         }
 
-    private fun storedWhisperBase(model: String) =
-        if (isOnDeviceWhisperModel(model)) "" else credentials.whisperBaseUrl(model).orEmpty()
+    private fun storedWhisperBase(model: String) = when {
+        model == WHISPER_MODEL_QWEN -> requireNotNull(credentials.whisperService(model)).origin
+        isOnDeviceWhisperModel(model) -> ""
+        else -> credentials.whisperBaseUrl(model).orEmpty()
+    }
 
     private fun storedWhisperToken(model: String) =
         if (isOnDeviceWhisperModel(model)) "" else credentials.whisperToken(model).orEmpty()
 
     private fun storedWhisperModelName(model: String) =
-        if (model == WHISPER_MODEL_GEMINI) credentials.whisperModelNameInput(model) else ""
+        if (isCloudWhisperModel(model) && credentials.whisperToken(model) != null)
+            credentials.whisperModelName(model).let { if (model == WHISPER_MODEL_GEMINI) it.removePrefix("models/") else it }
+        else ""
+
+    private fun storedTranslation(platform: TranslatePlatform) =
+        if (credentials.translateToken(platform) != null)
+            credentials.translateModel(platform).let { if (platform == TranslatePlatform.GOOGLE_AI_STUDIO) it.removePrefix("models/") else it }
+        else ""
 
     private fun persistedWhisperBaseline(): SettingsInputBaseline {
         val model = credentials.resolvedWhisperModel()
@@ -541,7 +678,8 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persistedTranslateBaseline(): SettingsInputBaseline {
         val platform = credentials.translatePlatform()
-        return SettingsInputBaseline(platform.name, credentials.translateToken(platform).orEmpty(), credentials.translateModelInput(platform))
+        return SettingsInputBaseline(credentials.translationService(platform).name,
+            credentials.translateToken(platform).orEmpty(), storedTranslation(platform))
     }
 
     fun selectWhisperModel(id: String) {
@@ -551,6 +689,7 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyWhisperModel(id: String) {
+        requests.detach(true)
         whisperModel = id
         val draft = whisperDrafts.restoreOr(id) {
             WhisperDraft(storedWhisperBase(id), storedWhisperToken(id), storedWhisperModelName(id))
@@ -558,15 +697,13 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
         whisperBase = draft.base
         whisperToken = draft.token
         whisperModelName = draft.modelName
-        whisperSaved = credentials.hasWhisper(id)
         whisperBaseline = persistedWhisperBaseline()
     }
 
     fun saveWhisper() {
-        if (whisperModel == WHISPER_MODEL_GEMINI &&
-            geminiWhisperEndpoint(whisperModelName) == null
-        ) {
-            graph.show(R.string.whisper_error_invalid_model)
+        val service = ModelService.whisper(whisperModel, whisperBase)
+        if (service != null && credentials.catalog.find(service, whisperToken, whisperModelName)?.audio == null) {
+            graph.show(R.string.catalog_reselect)
             return
         }
         credentials.saveWhisper(whisperBase, whisperToken, whisperModel, whisperModelName)
@@ -577,7 +714,7 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun fillWhisperTokenFromTranslate() {
         val key = credentials.translateToken(TranslatePlatform.GOOGLE_AI_STUDIO)
             ?.takeIf { it.isNotBlank() } ?: return
-        whisperToken = key
+        editWhisperKey(key)
     }
 
     fun setWhisperGeminiBilingual(enabled: Boolean) {
@@ -587,12 +724,12 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setWhisperGeminiThinking(enabled: Boolean) {
         credentials.saveWhisperGeminiThinking(enabled)
-        _whisperGeminiThinking.value = credentials.whisperGeminiThinking()
+        thinkingRevision++
     }
 
     fun setWhisperGeminiEffort(value: String) {
         credentials.saveWhisperGeminiEffort(value)
-        _whisperGeminiEffort.value = credentials.whisperGeminiEffort()
+        thinkingRevision++
     }
 
     fun setWhisperGeminiRelaxSafety(enabled: Boolean) {
@@ -625,20 +762,32 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
         applyWhisperModel(whisperModel)
     }
 
+    internal fun selectTranslationService(service: ModelService) {
+        if (translatePlatform != TranslatePlatform.QWEN || service == translateService) return
+        require(service == ModelService.QWEN || service == ModelService.BEIJING)
+        requests.detach(false)
+        translateService = service
+        val saved = service == credentials.translationService(translatePlatform)
+        translateToken = if (saved) credentials.translateToken(translatePlatform).orEmpty() else ""
+        translateModel = if (saved) storedTranslation(translatePlatform) else ""
+    }
+
     fun selectTranslatePlatform(platform: TranslatePlatform) {
         if (platform == translatePlatform) return
-        translateDrafts.stash(translatePlatform, TranslateDraft(translateToken, translateModel))
+        translateDrafts.stash(translatePlatform, TranslateDraft(translateService, translateToken, translateModel))
         applyTranslatePlatform(platform)
     }
 
     private fun applyTranslatePlatform(platform: TranslatePlatform) {
+        requests.detach(false)
         translatePlatform = platform
         val draft = translateDrafts.restoreOr(platform) {
-            TranslateDraft(credentials.translateToken(platform).orEmpty(), credentials.translateModelInput(platform))
+            TranslateDraft(credentials.translationService(platform), credentials.translateToken(platform).orEmpty(),
+                storedTranslation(platform))
         }
+        translateService = draft.service
         translateToken = draft.token
         translateModel = draft.model
-        translateSaved = credentials.translateToken(platform).orEmpty().isNotEmpty()
         translateBaseline = persistedTranslateBaseline()
     }
 
@@ -646,19 +795,20 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun savedWhisperBase(): String =
         if (isOnDeviceWhisperModel(whisperModel)) "" else credentials.whisperBaseUrl(whisperModel).orEmpty()
 
-    fun savedWhisperModelName(): String? = if (whisperModel == WHISPER_MODEL_GEMINI) {
-        val raw = credentials.whisperModelNameInput(whisperModel)
-        if (raw.isEmpty()) GEMINI_DEFAULT_MODEL else normalizeGeminiModel(raw) ?: raw
-    } else null
+    fun savedWhisperModelName(): String? = storedWhisperModelName(whisperModel).ifBlank { null }
 
     fun savedTranslateModel(): String = credentials.translateModel(translatePlatform)
 
     fun saveTranslate() {
-        credentials.saveTranslate(translatePlatform, translateToken, translateModel)
+        val service = translateService
+        if (credentials.catalog.find(service, translateToken, translateModel)?.language != true) {
+            graph.show(R.string.catalog_reselect)
+            return
+        }
+        credentials.saveTranslate(translatePlatform, translateToken, translateModel, service)
         translateDrafts.clear(translatePlatform)
         applyTranslatePlatform(credentials.translatePlatform())
         activeTranslatePlatform = credentials.translatePlatform()
-        translateEffort = credentials.translateEffort(activeTranslatePlatform)
         translateGoogleTokenVersion++
     }
 
@@ -671,12 +821,12 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setThinking(enabled: Boolean) {
         graph.credentials.saveTranslateThinking(enabled)
-        translateThinking = graph.credentials.translateThinking()
+        thinkingRevision++
     }
 
     fun setEffort(value: String) {
         graph.credentials.saveTranslateEffort(activeTranslatePlatform, value)
-        translateEffort = graph.credentials.translateEffort(activeTranslatePlatform)
+        thinkingRevision++
     }
 
     fun setGoogleRelaxSafety(enabled: Boolean) {
@@ -810,7 +960,7 @@ private fun WhisperModelField(path: WhisperSetupPath, model: String, onModel: (S
         WhisperSetupPath.SELF_HOSTED_LAN -> listOf(WHISPER_MODEL_QWEN3)
     }
     SettingsOptionDropdown(
-        label = stringResource(R.string.settings_model_label),
+        label = stringResource(if (path == WhisperSetupPath.CLOUD) R.string.settings_platform_label else R.string.settings_model_label),
         valueText = stringResource(whisperModelLabelRes(model) ?: R.string.settings_model_sensevoice),
         options = options,
         optionText = { id -> stringResource(whisperModelLabelRes(id) ?: R.string.settings_model_sensevoice) },
@@ -959,6 +1109,40 @@ private fun ModelDownloadDialog(
 }
 
 @Composable
+internal fun ModelThinkingSettings(
+    controls: ModelControls?,
+    platform: TranslatePlatform,
+    checked: Boolean,
+    effort: String,
+    toggle: (Boolean) -> Unit,
+    select: (String) -> Unit,
+    fallbackOptions: List<TranslateEffort> = platform.efforts,
+) {
+    when (controls?.thinking) {
+        ThinkingMode.ALWAYS, ThinkingMode.AUTO -> Text(
+            stringResource(if (controls.thinking == ThinkingMode.ALWAYS) R.string.catalog_thinking_always
+                else R.string.catalog_thinking_auto),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+        ThinkingMode.NONE -> return
+        else -> SettingsInlineSwitchRow(
+            title = stringResource(R.string.settings_deep_thinking),
+            checked = checked, onCheckedChange = toggle,
+        )
+    }
+    val options = controls?.options() ?: fallbackOptions
+    if ((checked || controls?.thinking == ThinkingMode.ALWAYS) && options.isNotEmpty()) {
+        ThinkingEffortOptions(
+            efforts = options,
+            selectedEffort = controls?.effortOrDefault(platform, effort) ?: effort,
+            onSelect = select,
+        )
+    }
+}
+
+@Composable
 private fun ThinkingEffortOptions(
     efforts: List<TranslateEffort>,
     selectedEffort: String,
@@ -990,6 +1174,7 @@ private fun ThinkingEffortOptions(
 private enum class ModelHelpTopic {
     WHISPER_CONFIG,
     WHISPER_BEHAVIOR,
+    QWEN_BEHAVIOR,
     TRANSLATE_CONFIG,
     TRANSLATE_BEHAVIOR,
 }
@@ -1003,6 +1188,10 @@ private fun ModelHelpDialog(topic: ModelHelpTopic, onDismiss: () -> Unit) {
             R.string.settings_whisper_help_google_ai_studio,
             R.string.settings_whisper_help_qwen3,
             R.string.settings_whisper_help_offline,
+        )
+        ModelHelpTopic.QWEN_BEHAVIOR -> R.string.settings_whisper_behavior_help_title to listOf(
+            R.string.settings_whisper_help_gemini_bilingual,
+            R.string.settings_whisper_help_qwen_thinking,
         )
         ModelHelpTopic.WHISPER_BEHAVIOR -> R.string.settings_whisper_behavior_help_title to listOf(
             R.string.settings_whisper_help_gemini_bilingual,

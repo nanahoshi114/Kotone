@@ -133,7 +133,7 @@ Room v28 为 L03 增加目录授权字段。保留目录结构导入并获得持
 | Japanese ASMR | 按 RJ 核对收录、篇目音轨/HLS/章节、应用内验证、整作下载（Buzzheavier/MEGA）、单文件离线章节跳转（含旧版篇目整作下载）与无损章节切分（WAV/M4A/MP3） | 无需登录（按需应用内网页验证） | [docs/japaneseasmr-api.md](docs/japaneseasmr-api.md) |
 | B 站 | 视频/UP 主搜索、分 P 分开/统一导入、收藏夹、合集/系列在线列表、自带字幕缓存 | 扫码（自动续期）/ Cookie（字幕需登录） | [docs/bilibili-api.md](docs/bilibili-api.md) |
 | YouTube | 搜索与播放列表、独立 `audio/mp4` 音轨（WebView 签名）、分段断点下载 | 粘贴 Cookie（私人列表 LL/WL，无 PO Token） | [docs/youtube-api.md](docs/youtube-api.md) |
-| 听写与翻译 | 5 种 ASR 模型（云端/多模态/自部署/本机离线）+ 3 个翻译平台、后台队列、校对/合并/润色 | 本机模型免密钥；在线模型/翻译填 API Key | [docs/whisper-api.md](docs/whisper-api.md) |
+| 听写与翻译 | 云端模型目录 / 自部署 / 本机离线听写，3 个翻译平台、后台队列、校对/合并/润色 | 本机模型免密钥；云端填写 API Key 并选择模型 | [听写与翻译接口](docs/whisper-api.md) · [模型规则维护指南](docs/model-rules.md) |
 | 关于与检查更新 | 手动查询 `android-*` GitHub Releases 并交由外部浏览器下载 APK | 匿名请求 | [docs/update-api.md](docs/update-api.md) |
 
 ## 核心目录与架构
@@ -153,16 +153,28 @@ Room v28 为 L03 增加目录授权字段。保留目录结构导入并获得持
 
 | 类别 | 名称 | 地址 / 模型 | 必填项与约束 |
 | --- | --- | --- | --- |
-| 听写（云端） | `qwen-audio-3.1-asr` | 固定 `https://dashscope.aliyuncs.com`（`qwen-audio-3.1-asr-flash-filetrans`） | 仅填 API Key；文件上限 1 GB，轮询上限 30 分钟 |
-| 听写（云端多模态） | `Google AI Studio` | 固定 `https://generativelanguage.googleapis.com`（默认 `gemini-3.8-flash`） | 必填 API Key、可选模型名（支持快速填入翻译 Key）；端侧 VAD 分片与 SSE 流式听写，默认自动附带作品背景，支持同请求直出日中双语、思考强度、放宽安全过滤与简化语气词（默认开启） |
+| 听写（云端） | 千问AI平台 | 北京或原 DashScope 服务，分别读取目录 | 文件转写整首临时上传（≤1 GB）后轮询；短音频 ASR 和多模态自动分片，参数兼容时可从断点继续；文件转写轮询中断后，相同音频和配置在补下载后也能复用远端编号；明确失败后手动重试可重新提交 |
+| 听写（云端多模态） | Google AI Studio | `https://generativelanguage.googleapis.com` | 选择支持音频的 Gemini，可填入翻译 Key；支持 VAD 分片、流式听写、直出日中双语 |
 | 听写（自部署） | `Qwen3-ASR` | 用户填写基址，请求时补 `/v1` | 必填地址与 API Key。Android 17 访问局域网、本机或 `.local` 需授予 `ACCESS_LOCAL_NETWORK`。后台任务缺少授权时立即提示，可从下载页授权后重试。默认一次性上传并异步轮询（30 分钟），保存远端任务后可跨进程恢复。取结果遇到 503、504 会在原时限内退避重试；手动重试可用的已提交任务时，优先查询原结果，不重复上传，缺少本地副本也可恢复。提交返回 `404` / `405` / `501` 时使用同步接口 |
 | 听写（本机） | `SenseVoiceSmall` | 本机离线 INT8（`int8-2024-07-17`） | 免密钥；GitHub 约 155 MiB / HF 约 229 MiB（`arm64-v8a`） |
 | 听写（本机） | `Parakeet 0.6B 日语（CTC）` | 本机离线 INT8（`35000-int8`） | 免密钥；GitHub 约 467 MiB / HF 约 625 MiB（`arm64-v8a`） |
-| 翻译 | 千问 AI 平台 | 固定 `https://maas.qianwenaiapi.com/compatible-mode/v1`（默认 `qwen3.8-flash`） | 必填 API Key；模型名与深度思考（低/中/高）按需配置 |
-| 翻译 | DeepSeek | 固定 `https://api.deepseek.com`（默认 `deepseek-flash`） | 必填 API Key；模型名与深度思考（高/最高）按需配置 |
-| 翻译 | Google AI Studio | 固定 `https://generativelanguage.googleapis.com`（原生 `generateContent`，默认 `gemini-3.8-flash`） | 必填 API Key；模型名、深度思考（低/中/高，Gemini 3/4 关闭时按低档运行）与「放宽安全过滤」按需配置 |
+| 翻译 | 千问AI平台 | 原服务 `maas.qianwenaiapi.com` 或北京 `cn-beijing.maas.qianwenaiapi.com` | 千问和第三方模型按精确型号显示思考开关及可用强度，与听写独立保存密钥 |
+| 翻译 | DeepSeek | `https://api.deepseek.com` | 按目录适配思考档位 |
+| 翻译 | Google AI Studio | `https://generativelanguage.googleapis.com` | 原生生成接口，支持思考与可选的安全过滤设置 |
 
-`Google AI Studio` 多模态听写在「设置 → 听写和翻译」独立保存口令、模型名与行为开关，支持端侧流式 Silero VAD 分片、SSE 流式听写与同请求直出日中双语（无需额外调用翻译平台）。详见 [Gemini 听写流程](docs/whisper-api.md#google-ai-studio-听写与直出双语)。
+在「设置 → 听写和翻译」选择平台、填写 API Key、打开模型列表并选择型号，点「保存」启用。首次打开时联网获取，以后直接读取本机列表，点「刷新列表」才重新查询。同一服务和密钥按用途筛选，能力足够明确的新型号无需等待发版，证据不足或仅供纯翻译等专用模型不列出。旧版列表仍会排除已停用的型号，但不会自动增加用途。请手动刷新一次以发现新增型号。失效的型号需重新选择并保存。目录不是额度或调用权限保证。
+
+听写和翻译的「模型」下拉框只显示一行，过长时在末尾显示省略号。点开后在列表弹窗中查看完整型号、选择或刷新。列表按平台和用途置顶可用的推荐型号，名称后显示“（推荐）”。推荐顺序由规则文件决定，不会自动切换已选型号，也不会放宽账号和能力筛选。千问听写推荐包括 `qwen3.8-omni-flash`。
+
+首次获取或手动刷新时也从 GitHub 检查[新客户端模型规则](app/src/main/resources/kotone/model-rules-v2.json)，不向 GitHub 发送 API Key、字幕或音频；更新不可用时继续使用本机规则。旧 APK 继续读取 [v1 文件](app/src/main/resources/kotone/model-rules-v1.json)，新 APK 独立读取 v2（起始内容版本 5）。v2 可按型号配置默认思考、请求参数格式、文件与分片限制、ASR 上下文和时间戳策略、最低输出预算，也可配置平台默认型号和替代建议。不会静默替换已选或已排队的付费型号。具体维护步骤见[模型规则维护指南](docs/model-rules.md)。
+
+已适配 Gemini Hydrogen / Helium 和千问平台的 Qwen4、MiniMax、GLM、DeepSeek、Kimi、Step 等型号。部分第三方直供型号需选择北京服务并填写对应密钥，切换域名不会自动带入旧密钥。
+
+在「设置 → 听写和翻译 → 高级参数」中，千问翻译按实际部署区分可开关、始终思考和无档位等情况。例如 `deepseek-v4.1-flash-1214` 开启思考后可选低、高、最高。千问多模态听写按型号单独保存：3.8 Omni Flash 默认开启，可选低、中、很高；3 Omni Flash 只有开关，默认关闭；3.5 Omni 不提供思考设置。更改生效参数后不能混用旧分片。旧目录缺少选项时手动刷新一次；已排除的型号需要重新选择，不会自动替换。详见[千问思考规则](docs/model-rules.md#千问思考规则)。
+
+千问 Qwen-Audio-4-ASR 附带可用的精简作品背景和上一段末尾日文；未入库的 asmr.one 音轨也可按完整作品编号获取背景。Gemini 和千问多模态的「一次输出日中双语」分别保存、默认开启，选择「生成字幕和翻译」时不另调翻译和润色。详见[模型目录与千问分片](docs/whisper-api.md#云端模型目录)。
+
+千问听写失败时，应用在私有目录保留最近 64 次失败的原因码及分片时码，重试成功后仍可排查。不记录音频、台词、凭据或原始响应。调试版的 ADB 读取命令见[千问听写失败诊断](docs/whisper-api.md#千问听写失败诊断)。
 
 日文校对和字幕润色自动附带可用的作品背景。软限制及任务重试机制详见 [docs/whisper-api.md](docs/whisper-api.md)。
 

@@ -463,3 +463,19 @@ API 37 ARM64 独立 AVD，密度 320dpi，系统动画缩放 0，横屏 800×360
 - **测试定位对照**：320×440dp 将上述删除 3 项、`bilibili.BiliImportDialogAndroidTest` 2 项及 `ui.components.DialogViewportAndroidTest` 的下载 3 项、书签导出 1 项、切分进度 2 项合并检查。原有固定按钮假设导致 3/11；只更新测试，同一旧产品即 11/11，不计为产品修复。最终测试 APK 在修复版的 320×440、360×800、800×360dp 均 11/11。整窗滚动时需要先露出操作，常规窗口仍要求固定操作区；不能用节点存在代替可见与可操作。书签导出不触发复制或分享。
 - **证据**：见[审查报告](code-review/2026-12-31-android-v1.9-incremental-review.md)。本机原始记录在仓库根 `build/qa/kotone-v19-review-20261231/`；`control-narrow` 与 `narrow` 使用同一最终测试包，比较 P3 基线与修复版。没有重开兼容性矩阵、真机或发布验收。
 - **本轮全量**：JVM 1305/1305；Lint 0 错误、191 警告、7 提示，与 P3 等级、规则及文件分布一致。API 37、420dpi、1×、飞行模式、局域网权限未授予，1080×2400 和 2400×1080 未筛选仪器测试各 299/299，与 P3 按方法核对，无新增跳过。
+
+## 云端模型目录与千问分片回归
+
+- [千问听写失败诊断](whisper-api.md#千问听写失败诊断)：`QwenDiagnosticsTest` 核对流式结束、JSON、严格时间边界、复读、ASR 容差、隐私、取消、写入失败和日志上限。模拟器使用 `WhisperCenterAndroidTest#omniSecondChunkFailurePersistsWithoutChangingCheckpointOrRetry`，用合成 WAV 和本地模拟 SSE 让第二片末条越界 1 ms，核对失败提示、私有日志、原断点、重试只发送第二片且原日志保留；同类 `shortAsrIncompleteSentenceAndUnwritableLogLeaveTheSameFailure` 检查短音频 ASR 的未结束语句和日志目录不可写时的错误隔离，`fileRetryOnlyResubmitsAfterConfirmedFailure` 检查文件转写轮询失败和多次尝试。测试结束自动移除隔离目录，不读取真实密钥。
+
+- 在 Android 目录执行 `./gradlew :app:testDebugUnitTest --no-configuration-cache`。目录和请求测试用模拟响应、临时目录和回环服务，不读取开发者密钥，不调用收费模型。
+- `CloudModelCatalogTest` 核对三平台目录、能力冲突、重复分页、账号或地址隔离、空列表、重复刷新和过期响应，以及旧目录对停用型号和不兼容用途的排除。`WhisperModelTest`、`WhisperPipelineAuthorizationTest`、`SubtitlePrepSheetConfirmTest` 分别核对旧地址、实际型号及仅校验必需的翻译配置。
+- `ModelRulesTest` 从打包资源加载 JSON，用离线响应测试 GitHub 固定 URL、无业务凭据、规则版本/格式/大小校验、离线回退、重启与跨目录重筛、主动刷新及缺失型号；检查必开思考、第三方 ID、禁止跨平台改址、未知型号参数和动态音频协议。可运行 `./gradlew :app:testDebugUnitTest --no-configuration-cache --tests 'com.nanahoshi.audioplayer.data.ModelRulesTest'`。构建后应核对 APK 内 `kotone/model-rules-v2.json` 与源码字节相同；保留旧通道 `kotone/model-rules-v1.json`，不可在 v1 中加入新字段。
+- `ModelPolicyTest` 检查 v1/v2 隔离、旧队列协议、上下文授权和词级时间戳、预算重筛、动态思考参数、文件上传前拒绝超限、分片和断点兼容。更新策略时同时运行 `Gemini*`、`QwenAudioProtocolTest`、`QwenChunkSessionTest`，按[维护指南](model-rules.md#校验与发布)核对目标通道。
+- `ModelRecommendationsTest` 验证平台/用途独立排序、指定版本精确匹配、不可用型号跳过、规则校验、刷新与重启。`CloudModelPickerAndroidTest` 检查推荐行置顶、点击返回原始 ID、选中项展示推荐后缀，以及窄屏大字体下的下拉框单行末尾省略和弹窗完整型号；只在获准安装后运行。
+- `TaskProgressTransferTest` 检查千问文件转写上传、提交和恢复。`QwenAudioProtocolTest` 检查累计事件、真实重复台词、空白/损坏响应、双语、上下文及请求字节数。`QwenChunkSessionTest` 模拟 15 段中第 12 段失败后新建会话，比较请求次数、时间轴、完整结果，另测静音、损坏、参数变化和保存失败。
+- `SubtitleInputAndroidTest` 在隔离目录中验证句级标点回退、传输中临时容量预检、YouTube 首段超限立即停止及提示。`WhisperCenterAndroidTest` 覆盖普通补下载恢复原文件转写、强制重新生成与不兼容任务隔离、补下载中止后重试及摘要不一致保护、未入库 asmr.one 的作品背景是否送入 ASR 请求。通过本地拦截器和合成 WAV 执行，不读取用户凭据。`WhisperDaoAndroidTest` 另检查任务状态与发布约束。
+- 仅构建仪器包：`./gradlew :app:assembleDebugAndroidTest --no-configuration-cache`。另获安装授权后在隔离模拟器运行 `CredentialIsolationAndroidTest`、`WhisperCenterAndroidTest` 和原有字幕测试。`WhisperCenterAndroidTest` 的 `fileRetryOnlyResubmitsAfterConfirmedFailure` 和 `incompatibleMonoRequestPreservesBilingualCheckpointAndOriginalRetry` 用本地拦截器、合成音频和隔离数据库核对明确失败、临时断网及切换生成方式后的重试，不需要云端密钥。重点检查目录持久化、切换 Gemini 型号后排队任务沿用原型号的输出上限与思考强度范围、千问翻译原服务与北京服务切换时的密钥隔离和思考开关、不同用途失效、48 kHz 双声道合成 WAV 在 218 秒尾段合并和 299 / 300 / 301 秒边界的实际分片与重复摘要、合成音频经模拟多模态服务生成双语、无额外翻译和进度清理。
+- `QwenThinkingTest` 核对精确 ID、部署前缀、必开与可切换、档位交集、14 项排除、近似名称和兼容请求体。`QwenAudioProtocolTest`、`QwenChunkSessionTest` 测试多模态启停、档位、旧断点默认值、变更设置后的续做与补下载保护。使用本地响应，不能据此推断在线账号的推理权限。
+- `settings.QwenThinkingAndroidTest` 在隔离目录中打开模型列表，验证原选项被排除时提示重选，再覆盖 DeepSeek 三档、GLM 必开、不同 Omni 型号切换和保存。`data.WhisperCenterAndroidTest` 另检查千问多模态请求和断点。手工验证时展开「高级参数」，分别修改听写、翻译，重新打开确认两者独立。
+- 手工验证：窄窗、大字体与旋转，保存与清除、首次获取与刷新、离开设置再回到播放页和作品批量确认。另获平台授权后才核对各域名的真实目录和可用型号。目录访问、上传音频与翻译是不同操作，应分别确认权限和费用。

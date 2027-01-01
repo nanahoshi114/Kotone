@@ -1,27 +1,28 @@
 <resources>
     <!-- 听写配置帮助 -->
     <string name="settings_whisper_config_help_title">听写配置说明</string>
-    <string name="settings_whisper_help_intro">选择听写模型或平台，完成配置后点「保存」。</string>
-    <string name="settings_whisper_help_qwen_audio">qwen-audio-3.1-asr：云端模型，仅需填写 API Key。</string>
-    <string name="settings_whisper_help_google_ai_studio">Google AI Studio：云端平台，填写 API Key，模型名留空默认 gemini-3.8-flash；有作品资料时自动附带标题、音轨名、标签和简介（不含声优）。</string>
+    <string name="settings_whisper_help_intro">选择平台，完成配置后点「保存」。云端模型列表首次获取后保存在本机。首次获取和手动刷新时，还会从项目 GitHub 检查规则，不向 GitHub 发送 API Key、音频或字幕。</string>
+    <string name="settings_whisper_help_qwen_audio">千问AI平台：确认服务地址，填写 API Key 并选择模型。文件转写上传整首；短音频识别和多模态自动分片，可从已完成的片段重试。Qwen-Audio-4-ASR 会附带作品背景和上段末尾的日文。</string>
+    <string name="settings_whisper_help_google_ai_studio">Google AI Studio：填写 API Key，选择支持音频的模型。有作品资料时附带标题、音轨名、标签和简介（不含声优）。</string>
     <string name="settings_whisper_help_qwen3">Qwen3-ASR：自部署服务，填写地址和 API Key（无校验时填任意非空值）。访问局域网地址需允许本地网络权限。</string>
     <string name="settings_whisper_help_offline">SenseVoiceSmall / Parakeet 0.6B 日语（CTC）：下载后可离线听写，无需地址和 API Key。</string>
 
     <!-- 听写行为选项帮助 -->
     <string name="settings_whisper_behavior_help_title">听写行为选项说明</string>
     <string name="settings_whisper_help_gemini_bilingual">「一次输出日中双语」（默认开）：选择「生成字幕和翻译」时单次请求直接输出双语，不额外调用翻译平台和自动润色。</string>
+    <string name="settings_whisper_help_qwen_thinking">深度思考按千问听写型号单独保存，不影响翻译。仅在型号支持时显示开关或强度。开启后可能增加耗时和费用。断点续做需保持原思考设置。</string>
     <string name="settings_whisper_help_gemini_thinking">「深度思考」（默认关）：Gemini 3 / 4 无法彻底关闭，关闭时使用「低」强度，开启后可自选强度。</string>
     <string name="settings_whisper_help_gemini_relax_safety">「放宽安全过滤」（默认关）：将可调安全分类设为 BLOCK_NONE，平台核心安全限制仍生效。</string>
     <string name="settings_whisper_help_gemini_simplify_fillers">「简化语气词」（默认开，强烈建议）：跳过或合并连续重复的语气词与喘息，减少刷屏和重复字幕报错。</string>
 
     <!-- 翻译接口配置帮助 -->
     <string name="settings_translate_config_help_title">翻译接口配置说明</string>
-    <string name="settings_translate_help_intro">选择翻译平台，填写 API Key 后点「保存」。</string>
-    <string name="settings_translate_help_default_models">模型名可留空：千问 AI 平台默认 qwen3.8-flash，DeepSeek 默认 deepseek-flash，Google AI Studio 默认 gemini-3.8-flash。</string>
+    <string name="settings_translate_help_intro">选择平台，填写 API Key，选择模型后点「保存」。千问支持平台列出的第三方模型，部分仅在北京提供。切换地址后需重新输入对应密钥。首次获取和手动刷新时检查 GitHub 规则，失败时继续使用本机规则。</string>
+    <string name="settings_translate_help_default_models">仅显示支持字幕指令的语言模型，不含纯翻译模型。列表保存在本机，需更新时打开模型选择并刷新。</string>
 
     <!-- 翻译行为选项帮助 -->
     <string name="settings_translate_behavior_help_title">翻译行为选项说明</string>
-    <string name="settings_translate_help_thinking">「深度思考」（默认关）：开启后可选择思考强度以提升细节质量；Gemini 3 / 4 无法彻底关闭，关闭时使用「低」强度。</string>
+    <string name="settings_translate_help_thinking">是否支持深度思考开关和强度由当前模型决定。部分模型始终开启思考，可能产生额外费用；未知参数使用服务默认值。Gemini 3 / 4 关闭时使用「低」强度。</string>
     <string name="settings_translate_help_relax_safety">「放宽安全过滤」（默认关）：仅 Google AI Studio 可用，将可调安全分类设为 BLOCK_NONE，平台核心安全限制仍生效。</string>
     <string name="settings_translate_help_polish">「翻译后自动润色」（默认关）：翻译完成后自动润色，失败时保留原译文。</string>
     <string name="settings_translate_help_simplify_fillers">「简化语气词」（默认关）：翻译和润色时适度精简重复语气词与喘息，不删条目或留空。</string>
