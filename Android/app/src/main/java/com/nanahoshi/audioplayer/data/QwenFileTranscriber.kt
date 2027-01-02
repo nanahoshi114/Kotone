@@ -151,7 +151,8 @@ internal class QwenFileTranscriber(
                 .header("Content-Type", "application/json")
                 .header("X-DashScope-Async", "enable")
                 .header("X-DashScope-OssResourceResolve", "enable")
-                .post(payload.toRequestBody(JSON.toMediaType())),
+                // A 503 with Retry-After: 0 can replay a POST even when connection retries are off.
+                .post(payload.toRequestBody(JSON.toMediaType()).asOneShot()),
             ticket,
             authorize = true,
             token = token,

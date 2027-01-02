@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** 安全偏好与普通偏好的固定名称；改变值会使旧凭证与迁移标记失效。 */
 internal object CredentialKeys {
+    const val QWEN3_TOKEN_ORIGIN = "qwen3_token_origin"
     const val SECRET_FILE = "bili_secret_prefs"
     const val KEY_COOKIE = "bili_cookie"
     const val KEY_BILI_REFRESH = "bili_refresh_token"
@@ -65,6 +67,13 @@ internal object CredentialKeys {
     const val KEY_TICKET_EXPIRES = "bili_ticket_expires"
 
     val MANAGED_COOKIE_KEYS = setOf("buvid3", "buvid4", "bili_ticket", "bili_ticket_expires")
+}
+
+/** Match the actual OkHttp origin, including the effective port; never bind a key to a partial URL. */
+internal fun qwen3Origin(raw: String?): String? {
+    val url = raw?.trim()?.toHttpUrlOrNull() ?: return null
+    if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return null
+    return url.newBuilder().encodedPath("/").build().toString()
 }
 
 internal fun normalizeWhisperBase(raw: String?): String? {

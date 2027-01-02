@@ -484,3 +484,10 @@ API 37 ARM64 独立 AVD，密度 320dpi，系统动画缩放 0，横屏 800×360
 - `QwenThinkingTest` 核对精确 ID、部署前缀、必开与可切换、档位交集、14 项排除、近似名称和兼容请求体。`QwenAudioProtocolTest`、`QwenChunkSessionTest` 测试多模态启停、档位、旧断点默认值、变更设置后的续做与补下载保护。使用本地响应，不能据此推断在线账号的推理权限。
 - `settings.QwenThinkingAndroidTest` 在隔离目录中打开模型列表，验证原选项被排除时提示重选，再覆盖 DeepSeek 三档、GLM 必开、不同 Omni 型号切换和保存。`data.WhisperCenterAndroidTest` 另检查千问多模态请求和断点。手工验证时展开「高级参数」，分别修改听写、翻译，重新打开确认两者独立。
 - 手工验证：窄窗、大字体与旋转，保存与清除、首次获取与刷新、离开设置再回到播放页和作品批量确认。另获平台授权后才核对各域名的真实目录和可用型号。目录访问、上传音频与翻译是不同操作，应分别确认权限和费用。
+
+### v1.9 发布前修复专项（2027-01-02）
+
+基于 `68cb543` 加本地修复。JVM 1379/1379。API 37 隔离模拟器按上文听写翻译专项运行 14 组，120/120，无跳过。使用合成输入、回环或拦截响应，不访问付费模型。详见[复验及限制](code-review/2027-01-02-android-v1.9-pre-release-review.md#修复与专项复验)。
+
+- `TaskProgressTransferTest`：使用真实 OkHttp 传输链，检查千问提交遇到 503 或读响应前断连不会透明重放。`HttpSupportTest`：确认同键新票据不受旧清理回调影响，取消、正常和异常结束后不保留槽位。
+- `CredentialIsolationAndroidTest`：从设置页 ViewModel 编辑自部署地址，使用隔离存储检查密钥绑定和诊断拒绝。`WhisperCenterAndroidTest`：控制回执与取消顺序，检查失败行的编号、时间和错误，按请求路径确认重试复用原任务。未复跑 API 36 或无过滤全套仪器测试。

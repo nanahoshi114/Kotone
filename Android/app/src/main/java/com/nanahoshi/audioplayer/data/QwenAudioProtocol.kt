@@ -89,6 +89,7 @@ internal fun qwenPayload(
     protocol: AudioProtocol? = qwenProtocol(model),
     thinking: QwenOmniThinking = QwenOmniThinking(),
     contextAsr: Boolean = RuleBook.bundled[ModelService.QWEN, model]?.contextAsr == true,
+    jsonObject: Boolean = RuleBook.bundled[ModelService.QWEN, model]?.controls?.jsonObject == true,
 ): JsonObject = buildJsonObject {
     put("model", model)
     when (protocol) {
@@ -131,6 +132,7 @@ internal fun qwenPayload(
         AudioProtocol.OMNI -> {
             thinking.enabled?.let { put("enable_thinking", it) }
             thinking.effort?.let { put("reasoning_effort", it) }
+            if (jsonObject) putJsonObject("response_format") { put("type", "json_object") }
             put("stream", true)
             putJsonArray("modalities") { add("text") }
             putJsonArray("messages") {
@@ -139,8 +141,13 @@ internal fun qwenPayload(
                     putJsonArray("content") {
                         addJsonObject {
                             put("type", "text")
+                            val formatHint = if (bilingual) {
+                                "\n严格返回合法 JSON 对象，禁止输出说明文字或 Markdown 代码块；格式示例：{\"cues\":[{\"start\":\"00:01.200\",\"end\":\"00:03.500\",\"japanese\":\"...\",\"chinese\":\"...\"}]}。译文引号统一使用「」，字符串内若出现半角双引号 \" 必须转义为 \\\"，禁止出现未转义换行。"
+                            } else {
+                                "\n严格返回合法 JSON 对象，禁止输出说明文字或 Markdown 代码块；格式示例：{\"cues\":[{\"start\":\"00:01.200\",\"end\":\"00:03.500\",\"text\":\"...\"}]}。字符串内若出现半角双引号 \" 必须转义为 \\\"，禁止出现未转义换行。"
+                            }
                             put("text", buildGeminiSystemInstruction(bilingual, !work.isNullOrBlank()) + "\n" +
-                                buildGeminiChunkPrompt(durationMs, bilingual, work, previous))
+                                buildGeminiChunkPrompt(durationMs, bilingual, work, previous) + formatHint)
                         }
                         addJsonObject {
                             put("type", "input_audio")
@@ -386,6 +393,7 @@ internal fun parseQwenOmni(
     }
     if (!stopped) qwenReject(QwenReason.MISSING_STOP)
     diagnostics.phase = QwenPhase.VALIDATE
+    diagnostics.contentChars = text.length
     val json = extractJsonObject(text.toString()) ?: rejectCue(CueIssue(CueProblem.INVALID_JSON))
     var issue: CueIssue? = null
     val parsed = parseGeminiChunkCues(json, duration, bilingual, strictTiming = true) { issue = it }
@@ -409,6 +417,7 @@ internal class QwenAudioProtocol(private val calls: InflightCalls, http: OkHttpC
         ticket: InflightCalls.Ticket,
         token: String,
         diagnostics: QwenDiagnostics = QwenDiagnostics(),
+        jsonObject: Boolean = RuleBook.bundled[ModelService.QWEN, route.model]?.controls?.jsonObject == true,
     ): List<GeminiCueItem> {
         diagnostics.phase = QwenPhase.REQUEST
         require(qwenRoute(identity.endpoint) == route)
@@ -416,7 +425,7 @@ internal class QwenAudioProtocol(private val calls: InflightCalls, http: OkHttpC
         if (!token.isValidHttpHeaderValue()) qwenFail(R.string.whisper_error_auth_failed)
         val duration = chunk.endMs - chunk.startMs
         val body = qwenRequestBody(chunk, identity.limits.maxMs, identity.limits.maxRequestBytes) { uri ->
-            qwenPayload(route.model, uri, duration, bilingual, background, previous, route.protocol, identity.thinking, route.contextAsr)
+            qwenPayload(route.model, uri, duration, bilingual, background, previous, route.protocol, identity.thinking, route.contextAsr, jsonObject)
         }
         val asr = route.protocol == AudioProtocol.SHORT
         val path = if (asr) "/api/v1/services/aigc/multimodal-generation/generation"

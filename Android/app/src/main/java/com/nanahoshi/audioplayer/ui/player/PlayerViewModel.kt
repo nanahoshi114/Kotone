@@ -356,12 +356,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     val desktopLocked = display.desktop.map { it.locked }.stateIn(viewModelScope, sharing, display.desktop.value.locked)
     val desktopLockExplanation = R.string.desktop_lock_explanation
-    val showDesktopUnlockHint = combine(display.desktop, display.unlockHintDismissed) { desktop, dismissed ->
-        desktop.showUnlockHint && !dismissed
-    }.stateIn(viewModelScope, sharing, false)
     fun setDesktopLocked(locked: Boolean) = display.lockDesktop(locked)
     fun unlockDesktop() = display.unlockDesktop()
-    fun dismissDesktopUnlockHint() { display.unlockHintDismissed.value = true }
 
     val playbackTuning = client.playbackTuning
     fun setChannelBalance(value: Float) = client.setChannelBalance(value)

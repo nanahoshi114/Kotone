@@ -186,6 +186,7 @@ internal data class ModelFacts(
             thinking = mode,
             efforts = if (mode == ThinkingMode.NONE || !canThink) emptyList() else options,
             jsonSchema = defaults.jsonSchema && structured != false,
+            jsonObject = defaults.jsonObject && structured != false,
         )
         return CatalogModel(id, protocol, language, outputLimit, controls.efforts,
             mode == ThinkingMode.SWITCH || mode == ThinkingMode.ALWAYS, controls)

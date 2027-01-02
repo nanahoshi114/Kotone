@@ -218,7 +218,6 @@
     <string name="player_bookmarks_empty_message">点击下方添加书签，或在字幕页长按任意字幕行快速记录。</string>
     <string name="player_desktop_subtitle_enable">开启桌面字幕</string>
     <string name="player_desktop_subtitle_disable">关闭桌面字幕</string>
-    <string name="player_desktop_subtitle_locked_pill">桌面字幕已锁定 · 点击解锁</string>
     <string name="player_desktop_subtitle_lock_title">锁定桌面字幕</string>
     <string name="player_desktop_subtitle_lock_confirm">确认锁定</string>
     <string name="player_sleep_end_of_track">播完本曲</string>
@@ -262,7 +261,6 @@
     <string name="a11y_bookmark_subtitle_line">长按将此句存为书签</string>
     <string name="a11y_player_repeat_mode">切换循环模式，当前：%1$s</string>
     <string name="a11y_player_audio_tuning">调整倍速与声道模式</string>
-    <string name="a11y_desktop_unlock_button">点击解锁桌面字幕</string>
     <string name="a11y_dismiss_hint">关闭提示</string>
     <string name="a11y_subtitle_offset_toggle">展开或收起字幕时间轴微调</string>
     <string name="a11y_subtitle_offset_minus_small">字幕提前 0.1 秒</string>

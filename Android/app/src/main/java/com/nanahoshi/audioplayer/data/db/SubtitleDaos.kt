@@ -184,8 +184,19 @@ interface WhisperDao {
     @Query("UPDATE whisper_jobs SET progress = :progress WHERE id = :id")
     suspend fun setProgress(id: Long, progress: Float)
 
-    @Query("UPDATE whisper_jobs SET remoteJobId = :remoteId, remoteSubmittedAt = :submittedAt WHERE id = :id AND status = 'RUNNING'")
-    suspend fun setRemoteId(id: Long, remoteId: String, submittedAt: Long)
+    // A cancellation can commit before the accepted submission's receipt. Never revive the row.
+    @Query("""
+        UPDATE whisper_jobs SET remoteJobId = :remoteId, remoteSubmittedAt = :submittedAt
+        WHERE id = :id AND status IN ('RUNNING', 'FAILED')
+            AND remoteJobId IS NULL AND remoteSubmittedAt IS NULL
+            AND fingerprint = :fingerprint AND model IS :model AND endpoint IS :endpoint
+            AND createdAt IS :createdAt
+            AND NOT EXISTS (SELECT 1 FROM subtitle_publications WHERE whisperJobId = :id)
+    """)
+    suspend fun setRemoteId(
+        id: Long, remoteId: String, submittedAt: Long, fingerprint: String,
+        model: String?, endpoint: String?, createdAt: Long?,
+    ): Int
 
     @Query("UPDATE whisper_jobs SET fingerprint = :fingerprint, localPath = :path WHERE id = :id AND status = 'QUEUED'")
     suspend fun attachFile(id: Long, fingerprint: String, path: String)

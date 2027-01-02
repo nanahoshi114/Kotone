@@ -145,7 +145,7 @@ internal class OfflineWhisperModelManager(
         current.job = scope.launch {
             cleanup.join()
             runDownload(current)
-        }
+        }.also { job -> job.invokeOnCompletion { calls.finish(current.ticket) } }
         current.job
     }
 

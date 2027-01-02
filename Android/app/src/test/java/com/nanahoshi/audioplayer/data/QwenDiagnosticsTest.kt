@@ -55,6 +55,8 @@ class QwenDiagnosticsTest {
             event(valid.replace("PRIVATE_TEXT", "")) to "MISSING_TEXT",
         )
         for ((wire, code) in cases) assertEquals(code, failOmni(wire).jsonString("reason"))
+        assertEquals(7, failOmni(event("PRIVATE")).jsonInt("contentChars"))
+        assertEquals(0, failOmni(event("")).jsonInt("contentChars"))
         for ((wire, finish) in listOf("length" to "LENGTH", "content_filter" to "CONTENT_FILTER", "PRIVATE" to "OTHER")) {
             val record = failOmni(event(valid, wire))
             assertEquals("ABNORMAL_FINISH", record.jsonString("reason"))

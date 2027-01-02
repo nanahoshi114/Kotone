@@ -57,10 +57,7 @@ internal class SubtitleDisplayPreferences(context: Context) {
         desktopFlow.set(desktopFlow.value.copy(enabled = enabled))
     }
 
-    val unlockHintDismissed = MutableStateFlow(false)
-
     fun lockDesktop(locked: Boolean) {
-        unlockHintDismissed.value = false
         prefs.edit().putBoolean("desktop_locked", locked).apply()
         desktopFlow.set(desktopFlow.value.copy(locked = locked))
     }

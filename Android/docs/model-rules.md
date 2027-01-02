@@ -156,6 +156,7 @@ ID **区分大小写、逐字匹配**，不支持通配符、正则或自动扩�
 | `defaultEffort`（v2） | 平台值 | 必须在本组 `efforts` 内；与目录取交集后不可用则回退 |
 | `thinkingProtocol`（v2） | `STANDARD` | 仅千问可切换的翻译模型可改为 `TYPE`（enabled/disabled）或 `ADAPTIVE_SPLIT`（adaptive/disabled，启用时分离推理） |
 | `jsonSchema` | `false` | 仅 `QWEN` 且 `language: true` 可开启。仅在翻译请求需要结构化结果、目录未明确否定时使用 |
+| `jsonObject`（v2） | `false` | 仅 `QWEN` 且 `audio: "OMNI"` 可开启。目录未明确否定 `structured` 时，向 `chat/completions` 发送 `response_format: {"type": "json_object"}` |
 | `zeroTemperature` | `false` | 仅在千问或 DeepSeek 的兼容翻译请求未启用思考时尝试发送 `temperature: 0`；不支持温度参数就省略 |
 
 - Google 不允许 `ALWAYS`、`max` 和 `zeroTemperature: true`。要让客户端发送思考配置，须使用 `SWITCH` 且有可用档位。非 Gemini 2.5 的当前实现关闭开关时使用 `low`，不等于完全不思考。

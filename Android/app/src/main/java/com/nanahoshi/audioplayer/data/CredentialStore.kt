@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 
+// Settings, diagnostics and task workers may open separate handles to the same preferences.
+private val whisperLock = Any()
+
 class CredentialStore(context: Context) {
     private val appContext = context.applicationContext
     internal val plainPrefs: SharedPreferences =
@@ -24,7 +27,6 @@ class CredentialStore(context: Context) {
         ),
     )
     private val biliLock = Any()
-    private val whisperLock = Any()
     private val translateLock = Any()
 
     val biliSession = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -199,8 +201,15 @@ class CredentialStore(context: Context) {
 
     internal fun qwen3Snapshot(): Pair<String?, String?> = synchronized(whisperLock) {
         val base = plainPrefs.getString(CredentialKeys.whisperBaseKey(WHISPER_MODEL_QWEN3), null)
-        val token = secretPrefs.getString(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN3), null)
-        normalizeWhisperBase(base) to token
+        normalizeWhisperBase(base) to boundQwen3Token(base)
+    }
+
+    // Missing legacy bindings and interrupted writes must fail closed, never infer a new origin.
+    private fun boundQwen3Token(base: String?): String? {
+        val origin = qwen3Origin(base) ?: return null
+        if (secretPrefs.getString(CredentialKeys.QWEN3_TOKEN_ORIGIN, null) != origin) return null
+        return secretPrefs.getString(CredentialKeys.whisperTokenKey(WHISPER_MODEL_QWEN3), null)
+            ?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun whisperBaseUrl(model: String? = null): String? {
@@ -217,6 +226,7 @@ class CredentialStore(context: Context) {
             migrateWhisper()
             val id = knownWhisperModel(model) ?: resolvedWhisperModel()
             val base = plainPrefs.getString(CredentialKeys.whisperBaseKey(id), null)
+            if (id == WHISPER_MODEL_QWEN3) return boundQwen3Token(base)
             return secretPrefs.getString(CredentialKeys.whisperTokenKey(id, base), null)?.trim()?.takeIf { it.isNotEmpty() }
         }
     }
@@ -276,15 +286,22 @@ class CredentialStore(context: Context) {
     fun saveWhisperQwenBilingual(enabled: Boolean) =
         saveWhisperBoolean(CredentialKeys.KEY_WHISPER_QWEN_BILINGUAL, enabled)
 
-    internal fun qwenOmniThinking(route: QwenRoute): QwenOmniThinking = synchronized(whisperLock) {
-        if (route.protocol != AudioProtocol.OMNI) return QwenOmniThinking()
+    private fun qwenOmniControls(route: QwenRoute): ModelControls? {
+        if (route.protocol != AudioProtocol.OMNI) return null
         // Pinned jobs need the queued model and origin, not today's selection.
         val service = requireNotNull(ModelService.whisper(WHISPER_MODEL_QWEN, route.base))
         val profile = catalog.find(service, whisperToken(WHISPER_MODEL_QWEN), route.model)
-        val controls = profile?.parameters(service)
+        return profile?.parameters(service)
             ?: catalog.rules.current()[service, route.model]?.takeIf { it.audio == AudioProtocol.OMNI }?.controls
-            ?: return QwenOmniThinking()
+    }
+
+    internal fun qwenOmniThinking(route: QwenRoute): QwenOmniThinking = synchronized(whisperLock) {
+        val controls = qwenOmniControls(route) ?: return QwenOmniThinking()
         qwenOmniThinking(route.model, controls)
+    }
+
+    internal fun qwenOmniJsonObject(route: QwenRoute): Boolean = synchronized(whisperLock) {
+        qwenOmniControls(route)?.jsonObject == true
     }
 
     internal fun qwenOmniThinking(model: String, controls: ModelControls): QwenOmniThinking = synchronized(whisperLock) {
@@ -404,6 +421,7 @@ class CredentialStore(context: Context) {
                 val protocol = catalog.find(service, token, modelName.trim())?.audio
                 edit.putString(CredentialKeys.KEY_QWEN_PROTOCOL, protocol?.name)
             }
+            val origin = if (known == WHISPER_MODEL_QWEN3) qwen3Origin(base) ?: return else null
             edit.putString(CredentialKeys.whisperBaseKey(known), base)
             if (isCloudWhisperModel(known)) {
                 edit.putString(CredentialKeys.whisperModelNameKey(known), modelName.trim().takeIf { it.isNotEmpty() })
@@ -413,6 +431,10 @@ class CredentialStore(context: Context) {
                 if (known == WHISPER_MODEL_QWEN) {
                     val other = if (base == QWEN_BEIJING) QWEN_WHISPER_BASE else QWEN_BEIJING
                     remove(CredentialKeys.whisperTokenKey(known, other))
+                }
+                if (known == WHISPER_MODEL_QWEN3) {
+                    // Store both halves of the binding in one encrypted preferences edit.
+                    putString(CredentialKeys.QWEN3_TOKEN_ORIGIN, origin?.takeIf { token.isNotBlank() })
                 }
                 val key = CredentialKeys.whisperTokenKey(known, base)
                 if (token.isBlank()) remove(key) else putString(key, token.trim())
@@ -431,6 +453,7 @@ class CredentialStore(context: Context) {
             }
             secretPrefs.edit {
                 remove(CredentialKeys.whisperTokenKey(id))
+                if (id == WHISPER_MODEL_QWEN3) remove(CredentialKeys.QWEN3_TOKEN_ORIGIN)
                 if (id == WHISPER_MODEL_QWEN) remove(CredentialKeys.whisperTokenKey(id, QWEN_BEIJING))
             }
         }

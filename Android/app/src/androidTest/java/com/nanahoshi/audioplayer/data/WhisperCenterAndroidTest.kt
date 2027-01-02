@@ -16,6 +16,7 @@ import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import com.nanahoshi.audioplayer.text.PersistedErrors
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
@@ -106,6 +107,120 @@ class WhisperCenterAndroidTest {
         credentials.catalog.publish(ModelService.BEIJING.scope("fixture"),
             ModelDirectory(listOf(CatalogModel(route.model, route.protocol, false))))
         credentials.saveWhisper(route.base, "fixture", WHISPER_MODEL_QWEN, route.model)
+    }
+
+    @Test fun selfHostedAcceptedReceiptSurvivesCancellationAndResumesWithoutAudio() = runBlocking {
+        val paths = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath
+            paths += path
+            val body = when (path) {
+                "/v1/models" -> """{"data":[]}"""
+                "/v1/audio/transcriptions/jobs" -> """{"job_id":"id","status_url":"/status","result_url":"/result"}"""
+                "/status" -> """{"status":"succeeded"}"""
+                "/result" -> """{"segments":[{"start":0,"end":1,"text":"original"}]}"""
+                else -> error("unexpected path")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (path.endsWith("/jobs")) 202 else 200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        Fixture(http).use { f ->
+            val base = "https://asr.example"
+            f.credentials.saveWhisper(base, "fixture", WHISPER_MODEL_QWEN3)
+            val file = File(f.app.filesDir, "source.wav").apply { writeBytes(ByteArray(2048) { 7 }) }
+            val task = WhisperJobEntity(
+                title = "test", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                remoteJobId = null, status = DownloadStatus.RUNNING, progress = 0f, error = null,
+                awaitRemoteUrl = null, model = WHISPER_MODEL_QWEN3, endpoint = base, skipTranslate = true,
+                createdAt = System.currentTimeMillis(),
+            )
+            val dao = f.db.whisper()
+            val id = dao.insert(task)
+            val previous = Job()
+            f.whisper.runners[id] = previous
+            val stale = f.whisper.jobRunner.receiptWriter(task.copy(id = id))
+            val owner = Job()
+            f.whisper.runners[id] = owner
+            previous.cancel()
+            assertTrue(runCatching { stale("stale", 1L) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertNull(dao.get(id)?.remoteJobId)
+            val save = f.whisper.jobRunner.receiptWriter(task.copy(id = id))
+            val calls = InflightCalls()
+            val failure = runCatching {
+                WhisperClient(f.credentials, calls, http).transcribeQwen3(
+                    file, "$base/v1", 1000, calls.prepare("submit"),
+                ) { receipt, at ->
+                    f.whisper.cancel(id)
+                    withTimeout(5000) { owner.join() }
+                    save(encodeQwen3RemoteJob(receipt), at)
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is kotlinx.coroutines.CancellationException)
+            f.whisper.runners.remove(id, owner)
+            val failed = checkNotNull(dao.get(id))
+            assertEquals(PersistedErrors.CANCELLED, failed.error)
+            assertEquals(DownloadStatus.FAILED, failed.status)
+            assertEquals("id", decodeQwen3RemoteJob(checkNotNull(failed.remoteJobId))?.jobId)
+            assertNotNull(failed.remoteSubmittedAt)
+            assertEquals(listOf("/v1/models", "/v1/audio/transcriptions/jobs"), paths)
+            file.delete()
+            assertFalse(file.exists())
+            assertNull(withTimeout(15000) { f.runRetry(id) })
+            assertEquals(DownloadStatus.DONE, dao.get(id)?.status)
+            assertEquals(listOf("/v1/models", "/v1/audio/transcriptions/jobs", "/status", "/result"), paths)
+        }
+    }
+
+    @Test fun cancellationAndReceiptInEitherOrderKeepTheOriginalRemoteTask() = runBlocking {
+        for (cancelFirst in listOf(false, true)) {
+            val paths = mutableListOf<String>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val path = chain.request().url.encodedPath
+                paths += path
+                val body = when (path) {
+                    "/api/v1/tasks/old" -> """{"output":{"task_status":"SUCCEEDED","results":[{"transcription_url":"https://result.example/result"}]}}"""
+                    "/result" -> """{"transcripts":[{"sentences":[{"begin_time":10,"end_time":100,"text":"はい"}]}]}"""
+                    else -> error("unexpected resubmission")
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(body.toResponseBody()).build()
+            }.build()
+            Fixture(http).use { f ->
+                val route = QwenRoute(QWEN_BEIJING, QWEN_FILE_MODEL)
+                f.configureQwen(route)
+                val file = File(f.app.filesDir, "source.wav").apply { writeBytes(ByteArray(2048) { 7 }) }
+                val task = WhisperJobEntity(
+                    title = "test", fingerprint = sha256Hex(file), trackId = null, localPath = file.path,
+                    remoteJobId = null, status = DownloadStatus.RUNNING, progress = 0f,
+                    error = null, awaitRemoteUrl = null, model = WHISPER_MODEL_QWEN,
+                    endpoint = route.endpoint, skipTranslate = true,
+                )
+                val dao = f.db.whisper()
+                val id = dao.insert(task)
+                val at = System.currentTimeMillis()
+                val owner = Job()
+                f.whisper.runners[id] = owner
+                val save = f.whisper.jobRunner.receiptWriter(task.copy(id = id))
+                assertEquals(0, dao.setRemoteId(id, "other", at, task.fingerprint, task.model, "other", null))
+                if (!cancelFirst) save("old", at)
+                f.whisper.cancel(id)
+                withTimeout(5000) { owner.join() }
+                if (cancelFirst) {
+                    val error = runCatching { save("old", at) }.exceptionOrNull()
+                    assertTrue(error is kotlinx.coroutines.CancellationException)
+                }
+                f.whisper.runners.remove(id, owner)
+                val failed = checkNotNull(dao.get(id))
+                assertEquals(DownloadStatus.FAILED, failed.status)
+                assertEquals(PersistedErrors.CANCELLED, failed.error)
+                assertEquals("old", failed.remoteJobId)
+                assertEquals(at, failed.remoteSubmittedAt)
+                assertEquals(0, dao.setRemoteId(id, "other", at, task.fingerprint, task.model, task.endpoint, null))
+                assertNull(withTimeout(15000) { f.runRetry(id) })
+                assertEquals(DownloadStatus.DONE, dao.get(id)?.status)
+                assertEquals(listOf("/api/v1/tasks/old", "/result"), paths)
+            }
+        }
     }
 
     @Test fun fileRetryOnlyResubmitsAfterConfirmedFailure() = runBlocking {

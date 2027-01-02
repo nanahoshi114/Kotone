@@ -69,7 +69,12 @@ class ConcurrentTasksAndroidTest {
             remoteJobId = encodeQwen3RemoteJob(Qwen3RemoteJob("job", "/jobs/job", "/jobs/job/result")),
             remoteSubmittedAt = 1L,
         ))
-        val cloudId = dao.insert(whisper("qwen-file"))
+        val fileJob = whisper("qwen-file").copy(endpoint = QwenRoute(QWEN_BEIJING, QWEN_FILE_MODEL).endpoint)
+        val unconfirmedId = dao.insert(fileJob)
+        val cloudId = dao.insert(fileJob.copy(
+            fingerprint = "resumable-file", localPath = null,
+            remoteJobId = "accepted", remoteSubmittedAt = 1L,
+        ))
         val senseVoiceId = dao.insert(whisper("sense-voice").copy(model = SENSE_VOICE_MODEL))
         val parakeetId = dao.insert(whisper("parakeet").copy(model = PARAKEET_MODEL))
 
@@ -84,6 +89,13 @@ class ConcurrentTasksAndroidTest {
             assertEquals(ProgressResult.INTERRUPTED, summary.result)
             assertEquals(ProgressPhase.WAITING_TRANSCRIPT, summary.failurePhase)
             assertEquals(DownloadStatus.RUNNING, dao.get(resumableQwen3Id)?.status)
+            // A file without a receipt cannot be polled. Never resubmit it on process recovery.
+            val unconfirmed = requireNotNull(dao.get(unconfirmedId))
+            assertEquals(DownloadStatus.FAILED, unconfirmed.status)
+            assertEquals(SUBTITLE_INTERRUPTED, unconfirmed.error)
+            assertEquals(0, dao.startQueued(unconfirmedId))
+            assertEquals("accepted", dao.get(cloudId)?.remoteJobId)
+            assertEquals(1L, dao.get(cloudId)?.remoteSubmittedAt)
 
             assertEquals(
                 mapOf(

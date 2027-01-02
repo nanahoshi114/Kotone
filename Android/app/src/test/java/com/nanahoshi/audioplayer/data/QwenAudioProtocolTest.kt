@@ -200,6 +200,35 @@ class QwenAudioProtocolTest {
             ModelControls(ThinkingMode.SWITCH, listOf("low")), null, "xhigh"))
     }
 
+    @Test fun omniJsonObjectModeAndFormatHintMatchSupportedModels() {
+        for (id in listOf(omni, "qwen3.5-omni-plus", "qwen3.5-omni-plus-2026-03-15")) {
+            val enabled = qwenPayload(id, "audio", 900, true, null, emptyList(),
+                protocol = AudioProtocol.OMNI,
+                thinking = if (id == omni) QwenOmniThinking(true, "low") else QwenOmniThinking())
+            assertEquals("json_object", enabled.jsonObject("response_format")?.jsonString("type"))
+            if (id == omni) {
+                val off = qwenPayload(id, "audio", 900, true, null, emptyList(),
+                    protocol = AudioProtocol.OMNI, thinking = QwenOmniThinking(false))
+                assertEquals("json_object", off.jsonObject("response_format")?.jsonString("type"))
+                val vetoed = qwenPayload(id, "audio", 900, true, null, emptyList(),
+                    protocol = AudioProtocol.OMNI, jsonObject = false)
+                assertFalse("response_format" in vetoed)
+            }
+        }
+        for (id in listOf("qwen3-omni-flash", "qwen3.5-omni-flash", "qwen3.5-omni-flash-2026-03-15", QWEN_CONTEXT_ASR)) {
+            val protocol = RuleBook.bundled[ModelService.QWEN, id]!!.audio
+            val payload = qwenPayload(id, "audio", 900, protocol == AudioProtocol.OMNI, null, emptyList(), protocol = protocol)
+            assertFalse("response_format" in payload)
+        }
+        fun promptText(bilingual: Boolean) = qwenPayload(omni, "audio", 900, bilingual, null, emptyList())
+            .jsonArray("messages")!!.single().jsonObject
+            .jsonArray("content")!!.first().jsonObject.jsonString("text")!!
+        val bi = promptText(true)
+        assertTrue("JSON" in bi && "\"japanese\"" in bi && "\"chinese\"" in bi && "「」" in bi && "\\\"" in bi)
+        val mono = promptText(false)
+        assertTrue("JSON" in mono && "\"text\"" in mono && "\"chinese\"" !in mono && "\\\"" in mono)
+    }
+
     @Test fun streamBodyAndProtocolDispatchUseOneRequestPerChunk() = runBlocking {
         val calls = InflightCalls()
         val wav = File(temp.root, "input.wav").apply { writeBytes(ByteArray(64044) { it.toByte() }) }
@@ -226,7 +255,9 @@ class QwenAudioProtocolTest {
                 "/compatible-mode/v1/chat/completions" -> {
                     assertNull(request.header("X-DashScope-SSE"))
                     assertTrue(omni in json)
-                    assertEquals("xhigh", Json.parseToJsonElement(json).jsonObject.jsonString("reasoning_effort"))
+                    val parsedBody = Json.parseToJsonElement(json).jsonObject
+                    assertEquals("xhigh", parsedBody.jsonString("reasoning_effort"))
+                    assertEquals("json_object", parsedBody.jsonObject("response_format")?.jsonString("type"))
                     val content = JsonPrimitive("""{"cues":[{"start":"00:00.000","end":"00:01.000","japanese":"はい","chinese":"好"}]}""")
                     textHttpReply("""{"choices":[{"message":{"content":$content},"finish_reason":"stop"}]}""")
                 }

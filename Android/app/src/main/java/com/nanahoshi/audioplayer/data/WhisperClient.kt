@@ -128,20 +128,22 @@ class WhisperClient internal constructor(
                     val status = payload["status_url"].jsonTextOrNull()?.takeIf { it.isNotBlank() }
                         ?: response.header("Location").orEmpty()
                     val result = payload["result_url"].jsonTextOrNull().orEmpty()
-                    Qwen3RemoteJob(
+                    val remote = Qwen3RemoteJob(
                         jobId,
                         resolveSameOriginRelativePath(submitUrl, origin, status),
                         resolveSameOriginRelativePath(submitUrl, origin, result),
                     )
+                    // Persist before returning across the cancellable IO dispatcher boundary.
+                    val at = clockMs()
+                    onSubmitted(remote, at)
+                    remote to at
                 }
                 404, 405, 501 -> null
                 else -> throw WhisperException(readError(response.body?.string().orEmpty(), response.code, token))
             }
         }
         if (job != null) {
-            val at = clockMs()
-            onSubmitted(job, at)
-            return pollAndFetchQwen3(origin, job, at, durationMs, ticket, token)
+            return pollAndFetchQwen3(origin, job.first, job.second, durationMs, ticket, token)
         }
 
         return executeWithoutRetry(
@@ -175,7 +177,7 @@ class WhisperClient internal constructor(
         builder: Request.Builder,
         ticket: InflightCalls.Ticket,
         token: String,
-        read: (Response) -> T,
+        read: suspend (Response) -> T,
     ): T {
         val request = builder.header("Authorization", "Bearer $token").taskProgress(ticket.progress, false).build()
         val call = client.newCall(request)
@@ -196,7 +198,7 @@ class WhisperClient internal constructor(
         builder: Request.Builder,
         ticket: InflightCalls.Ticket,
         token: String,
-        read: (Response) -> T,
+        read: suspend (Response) -> T,
     ): T = try {
         execute(client, builder, ticket, token, read)
     } catch (_: IOException) {

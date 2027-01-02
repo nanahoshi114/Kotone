@@ -209,7 +209,6 @@ fun NowPlayingScreen(
     val embeddedPlainLyrics by viewModel.embeddedPlainLyrics.collectAsStateWithLifecycle()
     val desktopSubtitlesEnabled by viewModel.desktopSubtitlesEnabled.collectAsStateWithLifecycle()
     val desktopLocked by viewModel.desktopLocked.collectAsStateWithLifecycle()
-    val showDesktopUnlockHint by viewModel.showDesktopUnlockHint.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val playbackSpeed by viewModel.playbackSpeed.collectAsStateWithLifecycle()
     val channelMode by viewModel.channelMode.collectAsStateWithLifecycle()
@@ -579,19 +578,6 @@ fun NowPlayingScreen(
                         } else {
                             fadeOut(tween(Motion.short, easing = Motion.exit)) +
                                 slideOutVertically(tween(Motion.short, easing = Motion.exit)) { it / 2 }
-                        }
-                        AnimatedVisibility(
-                            visible = desktopSubtitlesEnabled && desktopLocked,
-                            enter = bannerEnter,
-                            exit = bannerExit,
-                        ) {
-                            DesktopSubtitleLockedBanner(
-                                explanationRes = viewModel.desktopLockExplanation,
-                                showUnlockHint = showDesktopUnlockHint,
-                                onUnlock = viewModel::unlockDesktop,
-                                onDismissHint = viewModel::dismissDesktopUnlockHint,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
                         }
                         AnimatedVisibility(
                             visible = trialSession != null,

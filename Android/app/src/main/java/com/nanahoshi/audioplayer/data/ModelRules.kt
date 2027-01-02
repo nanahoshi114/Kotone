@@ -25,6 +25,7 @@ data class ModelControls(
     val thinking: ThinkingMode = ThinkingMode.AUTO,
     val efforts: List<String> = emptyList(),
     val jsonSchema: Boolean = false,
+    val jsonObject: Boolean = false,
     val zeroTemperature: Boolean = false,
     val defaultThinking: Boolean? = null,
     val defaultEffort: String? = null,
@@ -130,6 +131,7 @@ internal class RuleBook private constructor(
                 rule.validatePolicy()
                 val c = rule.controls
                 require(!c.jsonSchema || (rule.language && service == ModelService.QWEN))
+                require(!c.jsonObject || (rule.audio == AudioProtocol.OMNI && service == ModelService.QWEN))
                 require(c.efforts.distinct() == c.efforts && c.efforts.all { it in knownEfforts })
                 require(c.efforts.isEmpty() || c.thinking in setOf(ThinkingMode.SWITCH, ThinkingMode.ALWAYS))
                 if (service == ModelService.GOOGLE) {

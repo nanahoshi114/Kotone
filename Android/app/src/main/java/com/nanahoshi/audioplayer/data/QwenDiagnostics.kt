@@ -93,6 +93,7 @@ internal class QwenDiagnostics {
     var streaming: Boolean? = null
     var events = 0
     var finish: QwenFinish? = null
+    var contentChars: Int? = null
 
     fun beginChunk(input: GeminiAudioChunk) {
         phase = QwenPhase.CHECKPOINT
@@ -107,6 +108,7 @@ internal class QwenDiagnostics {
         streaming = null
         events = 0
         finish = null
+        contentChars = null
     }
 
     // Only local numeric values, typed codes and exact legacy model IDs can reach disk.
@@ -135,6 +137,7 @@ internal class QwenDiagnostics {
         streaming?.let { put("stream", it) }
         if (events > 0) put("events", events)
         finish?.let { put("finish", it.name) }
+        contentChars?.let { put("contentChars", it) }
         issue?.repeats?.let { put("repeats", it) }
         issue?.number?.let { put("cue", it) }
         issue?.word?.let { put("word", it) }

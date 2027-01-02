@@ -8,7 +8,7 @@ Kotone 是一款面向 ASMR 和长音频的 Android 播放器，包名为 `com.n
 
 **[Android v1.8](https://github.com/nanahoshi114/Kotone/releases/tag/android-1.8)**：[实施计划与验证状态](docs/plans/2026-12-23-android-v1.8-implementation-plan.md)。长按字幕可改原文、补译或恢复本句，单栏与双栏间切换时可继续编辑同一句的最新草稿。搜索后手动滚到别处，切到队列再返回不会跳回旧命中。横屏键盘弹出后空间不足时，取消和保存会移到输入框旁边。本机修改参与显示、离线检索和导出，不作为翻译或润色输入。生成字幕的修改按音频指纹共享。删除双语生成字幕的原文时会保留已匹配的手改中文；存在未匹配的译文修改时，先处理这些修改再删除。请在卸载前导出需要保留的字幕，本机修改不进入迁移包。库内检索按需分批建立字幕索引，结果够用就停止检查后续曲目。索引写入失败时改读当前可用的本地字幕；源文件丢失时不显示旧命中。横屏等短窗口下，音频库空状态提示可滚动查看。双语 LRC 导出遇到时间碰撞时自动切换为毫秒。播放页调音与设置可开启默认关闭的双声道 PCM 峰值保护。
 
-**v1.9 开发中（未发布）**：[变更草稿](docs/releases/android-1.9-draft.md) · [增量审查](docs/code-review/2026-12-31-android-v1.9-incremental-review.md)。当前已发布版本仍为 v1.8。
+**v1.9 待发布**：[变更草稿](docs/releases/android-1.9-draft.md) · [发布前审查](docs/code-review/2027-01-02-android-v1.9-pre-release-review.md) · [验收清单](docs/releases/android-1.9-acceptance.md)。当前已发布版本仍为 v1.8。
 
 [听写暂存](docs/whisper-api.md#staging)：修复启动清理与本地音频复制同时进行时偶发的暂存失败。多个任务可共用同一份完整副本，清理不会删除仍在复制、排队或使用中的文件。
 
@@ -30,7 +30,7 @@ Kotone 是一款面向 ASMR 和长音频的 Android 播放器，包名为 `com.n
 
 | 项目 | 要求 / 版本 |
 | --- | --- |
-| 应用版本 | `versionName = "1.8"` / `versionCode = 9`（签名 Release APK 输出至 `app/release/app-release.apk`） |
+| 应用版本 | `versionName = "1.9"` / `versionCode = 10`（签名 Release APK 输出至 `app/release/app-release.apk`） |
 | Android SDK | `compileSdk 37` / `targetSdk 37` / `minSdk 24`（Android 7.0+） |
 | 目标 ABI | 仅 `arm64-v8a`（`app/build.gradle.kts` 配置 `ndk.abiFilters += "arm64-v8a"`，内含 `sherpa-onnx` 与 `onnxruntime`） |
 | 构建工具 | Gradle `9.6.0`、AGP `9.4.1`、Kotlin `2.2.10`、Gradle Daemon JDK `25`（编译目标 Java 11） |
@@ -157,7 +157,7 @@ Room v28 为 L03 增加目录授权字段。保留目录结构导入并获得持
 | --- | --- | --- | --- |
 | 听写（云端） | 千问AI平台 | 北京或原 DashScope 服务，分别读取目录 | 文件转写整首临时上传（≤1 GB）后轮询；短音频 ASR 和多模态自动分片，参数兼容时可从断点继续；文件转写轮询中断后，相同音频和配置在补下载后也能复用远端编号；明确失败后手动重试可重新提交 |
 | 听写（云端多模态） | Google AI Studio | `https://generativelanguage.googleapis.com` | 选择支持音频的 Gemini，可手动填入已保存的 Google 翻译密钥，听写配置独立保存；支持 VAD 分片、流式听写、直出日中双语 |
-| 听写（自部署） | `Qwen3-ASR` | 用户填写基址，请求时补 `/v1` | 必填地址与 API Key。Android 17 访问局域网、本机或 `.local` 需授予 `ACCESS_LOCAL_NETWORK`。后台任务缺少授权时立即提示，可从下载页授权后重试。默认一次性上传并异步轮询（30 分钟），保存远端任务后可跨进程恢复。取结果遇到 503、504 会在原时限内退避重试；手动重试可用的已提交任务时，优先查询原结果，不重复上传，缺少本地副本也可恢复。提交返回 `404` / `405` / `501` 时使用同步接口 |
+| 听写（自部署） | `Qwen3-ASR` | 用户填写基址，请求时补 `/v1` | 必填地址与 API Key。升级后若旧密钥没有来源记录，或更换协议、主机、端口，请确认地址并重新输入密钥。Android 17 访问局域网、本机或 `.local` 需授予 `ACCESS_LOCAL_NETWORK`。后台任务缺少授权时立即提示，可从下载页授权后重试。默认一次性上传并异步轮询（30 分钟），保存远端任务后可跨进程恢复。取结果遇到 503、504 会在原时限内退避重试；手动重试可用的已提交任务时，优先查询原结果，不重复上传，缺少本地副本也可恢复。提交返回 `404` / `405` / `501` 时使用同步接口 |
 | 听写（本机） | `SenseVoiceSmall` | 本机离线 INT8（`int8-2024-07-17`） | 免密钥；GitHub 约 155 MiB / HF 约 229 MiB（`arm64-v8a`） |
 | 听写（本机） | `Parakeet 0.6B 日语（CTC）` | 本机离线 INT8（`35000-int8`） | 免密钥；GitHub 约 467 MiB / HF 约 625 MiB（`arm64-v8a`） |
 | 翻译 | 千问AI平台 | 原服务 `maas.qianwenaiapi.com` 或北京 `cn-beijing.maas.qianwenaiapi.com` | 千问和第三方模型按精确型号显示思考开关及可用强度，与听写独立保存密钥 |

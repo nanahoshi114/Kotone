@@ -109,6 +109,48 @@ class TaskProgressTransferTest {
         }
     }
 
+    @Test fun fileSubmissionDoesNotReplayOn503OrDisconnect() = runBlocking {
+        withTimeout(15_000) {
+            val audio = temp.newFile().apply { writeBytes(ByteArray(32_000) { 3 }) }
+            val submissions = java.util.concurrent.atomic.AtomicInteger()
+            val server = LocalProgressHttp(this) { request ->
+                when (request.path.substringBefore('?')) {
+                    "/api/v1/uploads" -> LocalProgressHttp.Reply(bytes =
+                        """{"data":{"upload_host":"https://upload.example/upload","upload_dir":"fixture"}}""".toByteArray())
+                    "/upload" -> LocalProgressHttp.Reply()
+                    "/api/v1/services/audio/asr/transcription" -> {
+                        when (submissions.incrementAndGet()) {
+                            1 -> LocalProgressHttp.Reply(code = 503, headers = mapOf("Retry-After" to "0"))
+                            2 -> LocalProgressHttp.Reply(code = 503)
+                            else -> LocalProgressHttp.Reply(code = 0) // close after receiving the entire POST
+                        }
+                    }
+                    else -> error("unexpected fixture request")
+                }
+            }
+            try {
+                val http = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).addInterceptor { chain ->
+                    val req = chain.request()
+                    chain.proceed(req.newBuilder().url(server.url(req.url.encodedPath)).build())
+                }.build()
+                val calls = InflightCalls()
+                val client = QwenFileTranscriber(calls, http)
+                repeat(3) { index ->
+                    val failed = runCatching {
+                        withContext(Dispatchers.IO) {
+                            client.transcribe(audio, QWEN_BEIJING, calls.prepare("submit"), "fixture", null, null,
+                                "qwen-audio-3.0-asr-flash-filetrans") { _, _ -> error("unexpected receipt") }
+                        }
+                    }
+                    assertTrue(failed.exceptionOrNull() is WhisperException)
+                    assertEquals(index + 1, submissions.get())
+                }
+            } finally {
+                server.close()
+            }
+        }
+    }
+
     @Test fun actualQwenUploadPollingAndRecoveryExposeOnlyKnownStages() = runBlocking {
         withTimeout(20_000) {
             val phases = Collections.synchronizedList(mutableListOf<ProgressPhase>())
@@ -208,6 +250,7 @@ internal class LocalProgressHttp(scope: CoroutineScope, private val handler: sus
                         var offset = 0
                         while (offset < body.size) { val count = input.read(body, offset, body.size - offset); if (count < 0) throw IOException("short fixture body"); offset += count }
                         val reply = handler(Input(path, headers, body))
+                        if (reply.code == 0) return@use
                         val extra = reply.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
                         val head = "HTTP/1.1 ${reply.code} Fixture\r\nContent-Length: ${reply.bytes.size}\r\nConnection: close\r\n$extra\r\n"
                         socket.getOutputStream().apply { write(head.toByteArray(Charsets.US_ASCII)); write(reply.bytes); flush() }

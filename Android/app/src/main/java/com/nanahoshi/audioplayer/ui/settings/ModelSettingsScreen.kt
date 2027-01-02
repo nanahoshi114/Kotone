@@ -63,6 +63,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.data.CredentialStore
 import com.nanahoshi.audioplayer.data.AudioProtocol
 import com.nanahoshi.audioplayer.data.ModelService
 import com.nanahoshi.audioplayer.data.ModelControls
@@ -84,6 +85,7 @@ import com.nanahoshi.audioplayer.data.WHISPER_MODEL_QWEN
 import com.nanahoshi.audioplayer.data.WHISPER_MODEL_QWEN3
 import com.nanahoshi.audioplayer.data.isCloudWhisperModel
 import com.nanahoshi.audioplayer.data.isOnDeviceWhisperModel
+import com.nanahoshi.audioplayer.data.qwen3Origin
 import com.nanahoshi.audioplayer.data.whisperModelLabel
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
@@ -165,7 +167,7 @@ fun ModelSettingsScreen(
                         if (!isCloudWhisperModel(viewModel.whisperModel)) {
                             OutlinedTextField(
                                 value = viewModel.whisperBase,
-                                onValueChange = { viewModel.whisperBase = it },
+                                onValueChange = viewModel::editWhisperBase,
                                 label = { Text(stringResource(R.string.settings_address_label)) },
                                 singleLine = true,
                                 supportingText = whisperAddressHint(viewModel.whisperModel),
@@ -489,9 +491,13 @@ private fun SaveStatus(modified: Boolean, configured: Boolean) {
     )
 }
 
-class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
-    private val graph = app.graph()
-    private val credentials = graph.credentials
+class ModelSettingsViewModel internal constructor(
+    app: Application,
+    private val credentials: CredentialStore,
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, app.graph().credentials)
+
+    private val graph by lazy { app.graph() }
     internal val requests = CatalogRequests(credentials.catalog, viewModelScope)
     var qwenBilingual by mutableStateOf(credentials.whisperQwenBilingual())
         private set
@@ -508,6 +514,13 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
         val saved = credentials.whisperService(WHISPER_MODEL_QWEN) == service
         whisperToken = if (saved) storedWhisperToken(whisperModel) else ""
         whisperModelName = if (saved) storedWhisperModelName(whisperModel) else ""
+    }
+
+    fun editWhisperBase(value: String) {
+        if (whisperModel != WHISPER_MODEL_QWEN3 || value == whisperBase) return
+        val origin = qwen3Origin(whisperBase)
+        if (origin == null || origin != qwen3Origin(value)) whisperToken = ""
+        whisperBase = value
     }
 
     fun editWhisperKey(key: String) {
@@ -559,10 +572,19 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     internal fun offlineModel(model: OfflineWhisperModel) = graph.offlineWhisperModels.getValue(model)
     var whisperModel by mutableStateOf(credentials.resolvedWhisperModel())
-    var whisperBase by mutableStateOf(storedWhisperBase(whisperModel))
-    var whisperToken by mutableStateOf(storedWhisperToken(whisperModel))
+    var whisperBase by mutableStateOf("")
         private set
-    var whisperModelName by mutableStateOf(storedWhisperModelName(whisperModel))
+    var whisperToken by mutableStateOf("")
+        private set
+    var whisperModelName by mutableStateOf("")
+
+    init {
+        val draft = storedWhisperDraft(whisperModel)
+        whisperBase = draft.base
+        whisperToken = draft.token
+        whisperModelName = draft.modelName
+    }
+
     val whisperSaved: Boolean
         get() {
             if (whisperModified || whisperToken.isBlank()) return false
@@ -617,17 +639,17 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
         return platform.fallbackOptions(credentials.catalog.rules.current())
     }
 
-    var translateGoogleRelaxSafety by mutableStateOf(graph.credentials.translateGoogleRelaxSafety())
+    var translateGoogleRelaxSafety by mutableStateOf(credentials.translateGoogleRelaxSafety())
         private set
-    var translateAutoPolish by mutableStateOf(graph.credentials.translateAutoPolish())
+    var translateAutoPolish by mutableStateOf(credentials.translateAutoPolish())
         private set
-    var translateSimplifyFillers by mutableStateOf(graph.credentials.translateSimplifyFillers())
+    var translateSimplifyFillers by mutableStateOf(credentials.translateSimplifyFillers())
         private set
-    var translateJapaneseProofread by mutableStateOf(graph.credentials.translateJapaneseProofread())
+    var translateJapaneseProofread by mutableStateOf(credentials.translateJapaneseProofread())
         private set
-    var translateJapaneseMerge by mutableStateOf(graph.credentials.translateJapaneseMerge())
+    var translateJapaneseMerge by mutableStateOf(credentials.translateJapaneseMerge())
         private set
-    var translateAutoCorrect by mutableStateOf(graph.credentials.translateAutoCorrect())
+    var translateAutoCorrect by mutableStateOf(credentials.translateAutoCorrect())
         private set
 
     private var whisperBaseline by mutableStateOf(persistedWhisperBaseline())
@@ -650,6 +672,14 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
             return translateKey != whisperToken.trim()
         }
 
+    private fun storedWhisperDraft(model: String): WhisperDraft {
+        if (model == WHISPER_MODEL_QWEN3) {
+            val (base, token) = credentials.qwen3Snapshot()
+            return WhisperDraft(base.orEmpty(), token.orEmpty(), "")
+        }
+        return WhisperDraft(storedWhisperBase(model), storedWhisperToken(model), storedWhisperModelName(model))
+    }
+
     private fun storedWhisperBase(model: String) = when {
         model == WHISPER_MODEL_QWEN -> requireNotNull(credentials.whisperService(model)).origin
         isOnDeviceWhisperModel(model) -> ""
@@ -671,9 +701,8 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persistedWhisperBaseline(): SettingsInputBaseline {
         val model = credentials.resolvedWhisperModel()
-        return SettingsInputBaseline(
-            model, storedWhisperBase(model), storedWhisperToken(model), storedWhisperModelName(model),
-        )
+        val draft = storedWhisperDraft(model)
+        return SettingsInputBaseline(model, draft.base, draft.token, draft.modelName)
     }
 
     private fun persistedTranslateBaseline(): SettingsInputBaseline {
@@ -691,9 +720,7 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     private fun applyWhisperModel(id: String) {
         requests.detach(true)
         whisperModel = id
-        val draft = whisperDrafts.restoreOr(id) {
-            WhisperDraft(storedWhisperBase(id), storedWhisperToken(id), storedWhisperModelName(id))
-        }
+        val draft = whisperDrafts.restoreOr(id) { storedWhisperDraft(id) }
         whisperBase = draft.base
         whisperToken = draft.token
         whisperModelName = draft.modelName
@@ -701,6 +728,10 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveWhisper() {
+        if (whisperModel == WHISPER_MODEL_QWEN3) {
+            if (qwen3Origin(whisperBase) == null) return graph.show(R.string.whisper_error_invalid_base)
+            if (whisperToken.isBlank()) return graph.show(R.string.whisper_error_missing_key)
+        }
         val service = ModelService.whisper(whisperModel, whisperBase)
         if (service != null && credentials.catalog.find(service, whisperToken, whisperModelName)?.audio == null) {
             graph.show(R.string.catalog_reselect)
@@ -820,43 +851,43 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setThinking(enabled: Boolean) {
-        graph.credentials.saveTranslateThinking(enabled)
+        credentials.saveTranslateThinking(enabled)
         thinkingRevision++
     }
 
     fun setEffort(value: String) {
-        graph.credentials.saveTranslateEffort(activeTranslatePlatform, value)
+        credentials.saveTranslateEffort(activeTranslatePlatform, value)
         thinkingRevision++
     }
 
     fun setGoogleRelaxSafety(enabled: Boolean) {
-        graph.credentials.saveTranslateGoogleRelaxSafety(enabled)
-        translateGoogleRelaxSafety = graph.credentials.translateGoogleRelaxSafety()
+        credentials.saveTranslateGoogleRelaxSafety(enabled)
+        translateGoogleRelaxSafety = credentials.translateGoogleRelaxSafety()
     }
 
     fun setAutoPolish(enabled: Boolean) {
-        graph.credentials.saveTranslateAutoPolish(enabled)
-        translateAutoPolish = graph.credentials.translateAutoPolish()
+        credentials.saveTranslateAutoPolish(enabled)
+        translateAutoPolish = credentials.translateAutoPolish()
     }
 
     fun setSimplifyFillers(enabled: Boolean) {
-        graph.credentials.saveTranslateSimplifyFillers(enabled)
-        translateSimplifyFillers = graph.credentials.translateSimplifyFillers()
+        credentials.saveTranslateSimplifyFillers(enabled)
+        translateSimplifyFillers = credentials.translateSimplifyFillers()
     }
 
     fun setAutoCorrect(enabled: Boolean) {
-        graph.credentials.saveTranslateAutoCorrect(enabled)
-        translateAutoCorrect = graph.credentials.translateAutoCorrect()
+        credentials.saveTranslateAutoCorrect(enabled)
+        translateAutoCorrect = credentials.translateAutoCorrect()
     }
 
     fun setJapaneseProofread(enabled: Boolean) {
-        graph.credentials.saveTranslateJapaneseProofread(enabled)
-        translateJapaneseProofread = graph.credentials.translateJapaneseProofread()
+        credentials.saveTranslateJapaneseProofread(enabled)
+        translateJapaneseProofread = credentials.translateJapaneseProofread()
     }
 
     fun setJapaneseMerge(enabled: Boolean) {
-        graph.credentials.saveTranslateJapaneseMerge(enabled)
-        translateJapaneseMerge = graph.credentials.translateJapaneseMerge()
+        credentials.saveTranslateJapaneseMerge(enabled)
+        translateJapaneseMerge = credentials.translateJapaneseMerge()
     }
 }
 

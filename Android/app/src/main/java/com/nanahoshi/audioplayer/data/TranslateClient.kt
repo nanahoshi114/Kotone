@@ -730,7 +730,7 @@ class TranslateClient internal constructor(
             .url(url)
             .header("Authorization", "Bearer $token")
             .header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON.toMediaType()))
+            .post(body.toString().toRequestBody(JSON.toMediaType()).asOneShot())
             .build()
         val baseClient = if (thinking || controls.thinking == ThinkingMode.AUTO) thinkingHttp else http
         val text = when (val result = executeCompletion(baseClient, request, ticket, parseGeminiError = false)) {
@@ -800,7 +800,7 @@ class TranslateClient internal constructor(
             .url(url)
             .header("x-goog-api-key", token)
             .header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON.toMediaType()))
+            .post(body.toString().toRequestBody(JSON.toMediaType()).asOneShot())
             .build()
         return when (val result = executeCompletion(geminiClient(thinking), request, ticket, parseGeminiError = true)) {
             is RequestResult.Failure -> result.completion

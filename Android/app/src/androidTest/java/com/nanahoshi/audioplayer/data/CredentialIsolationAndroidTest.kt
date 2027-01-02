@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.data
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.text.TextRef
+import com.nanahoshi.audioplayer.ui.settings.ModelSettingsViewModel
 import com.nanahoshi.audioplayer.withIsolatedApp
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,6 +29,69 @@ internal fun CredentialStore.saveFixtureTranslation(platform: TranslatePlatform,
 
 @RunWith(AndroidJUnit4::class)
 class CredentialIsolationAndroidTest {
+    @Test fun selfHostedAddressChangesCannotCarryCredentialsAcrossOrigins() = runBlocking {
+        withIsolatedApp { app ->
+            val store = CredentialStore(app)
+            val base = "https://a.example/v1"
+            val other = "https://b.example/v1"
+            store.saveWhisper(base, "fixture-a", WHISPER_MODEL_QWEN3)
+            val vm = ModelSettingsViewModel(android.app.Application(), store)
+            vm.editWhisperBase("https://A.example:443/new")
+            assertEquals("fixture-a", vm.whisperToken)
+            for (changed in listOf(other, "http://a.example/v1", "https://a.example:8443/v1", "https://")) {
+                vm.editWhisperBase(changed)
+                assertTrue(vm.whisperToken.isEmpty())
+                vm.editWhisperBase(base)
+                assertTrue(vm.whisperToken.isEmpty())
+                vm.editWhisperKey("fixture-a")
+            }
+            vm.editWhisperBase(other)
+            vm.editWhisperKey("fixture-b")
+            vm.saveWhisper()
+            val reopened = CredentialStore(app)
+            val calls = InflightCalls()
+            val hosts = mutableListOf<String>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                hosts += request.url.host
+                check(request.header("Authorization") == "Bearer fixture-b")
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body("""{"status":"failed"}""".toResponseBody()).build()
+            }.build()
+            suspend fun poll() {
+                val failure = runCatching {
+                    WhisperClient(reopened, calls, http).transcribeQwen3(
+                        null, other, 1000, calls.prepare("fixture"),
+                        remoteJob = Qwen3RemoteJob("id", "/status", "/result"),
+                        submittedAt = System.currentTimeMillis(),
+                    )
+                }.exceptionOrNull()
+                assertTrue(failure is WhisperException)
+            }
+            poll()
+            assertEquals(listOf("b.example"), hosts)
+            assertEquals("fixture-b", reopened.whisperToken())
+            val key = CredentialKeys.whisperBaseKey(WHISPER_MODEL_QWEN3)
+            // Simulate the plain preferences reaching disk before the matching encrypted edit.
+            assertTrue(store.plainPrefs.edit().putString(key, base).commit())
+            assertNull(reopened.whisperCredentials().second)
+            assertNull(reopened.qwen3Snapshot().second)
+            poll()
+            assertEquals(listOf("b.example"), hosts)
+            val diagnostics = ServiceDiagnostics(app, reopened, com.nanahoshi.audioplayer.asmr.AsmrClient(), emptyMap())
+            assertEquals(DiagnosticStatus.UNCONFIGURED, diagnostics.probe(DiagnosticTarget.ASR_LAN).status)
+            assertFalse(reopened.hasWhisper())
+            assertTrue(store.plainPrefs.edit().putString(key, other).commit())
+            assertTrue(store.secretPrefs.edit().remove(CredentialKeys.QWEN3_TOKEN_ORIGIN).commit())
+            assertNull(reopened.whisperToken())
+            assertNull(reopened.qwen3Snapshot().second)
+            store.saveWhisper(other, "fixture-b", WHISPER_MODEL_QWEN3)
+            store.clearWhisper(WHISPER_MODEL_QWEN3)
+            assertNull(reopened.qwen3Snapshot().second)
+            assertFalse(store.secretPrefs.contains(CredentialKeys.QWEN3_TOKEN_ORIGIN))
+        }
+    }
+
     @Test fun directoryPersistsAndRefreshInvalidatesOnlyAffectedUses() = runBlocking {
         withIsolatedApp { app ->
             val credentials = CredentialStore(app)
@@ -187,6 +251,7 @@ class CredentialIsolationAndroidTest {
             var failNext = false
             val http = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
+                assertTrue(request.body?.isOneShot() == true)
                 seen += request.url.host to request.header("Authorization")
                 if (failNext) {
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(500).message("fixture")

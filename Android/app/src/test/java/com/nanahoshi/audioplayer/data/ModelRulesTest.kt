@@ -44,6 +44,22 @@ class ModelRulesTest {
         val next = item.copy(id = "gemini-future", audioIn = true, textOut = true, stream = true, structured = true)
         assertEquals(AudioProtocol.GEMINI, next.classify(ModelService.GOOGLE, bundled)?.audio)
         assertNull(next.copy(structured = false).classify(ModelService.GOOGLE, bundled)?.audio)
+        assertThrows(IllegalArgumentException::class.java) {
+            RuleBook.parse(update(candidate.copy(controls = ModelControls(jsonObject = true))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RuleBook.parse(update(ModelRule(ModelService.QWEN, listOf("short-json"), audio = AudioProtocol.SHORT,
+                controls = ModelControls(jsonObject = true))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RuleBook.parse(update(ModelRule(ModelService.QWEN, listOf("lang-json"), language = true,
+                controls = ModelControls(jsonObject = true))))
+        }
+        val omniFacts = ModelFacts("qwen3.8-omni-flash", textIn = true, audioIn = true, textOut = true,
+            omni = true, stream = true)
+        assertEquals(true, omniFacts.classify(ModelService.QWEN, bundled)?.controls?.jsonObject)
+        assertEquals(true, omniFacts.copy(structured = true).classify(ModelService.QWEN, bundled)?.controls?.jsonObject)
+        assertEquals(false, omniFacts.copy(structured = false).classify(ModelService.QWEN, bundled)?.controls?.jsonObject)
     }
 
     @Test fun thirdPartyNamesPreserveExactCaseAndPrefixAndNoMissingIdIsInvented() = runBlocking {

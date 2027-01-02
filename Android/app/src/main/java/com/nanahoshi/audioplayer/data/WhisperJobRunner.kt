@@ -181,6 +181,22 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
     private fun resolveGeminiJobModel(job: WhisperJobEntity, configured: String): String? =
         if (job.endpoint == null) normalizeGeminiModel(configured) else geminiModelFromEndpoint(job.endpoint)
 
+    // Capture the registered runner before submission. Requeues can share a millisecond timestamp.
+    internal fun receiptWriter(job: WhisperJobEntity): suspend (String, Long) -> Unit {
+        val owner = center.runners.getValue(job.id)
+        return { remoteId, at ->
+            withContext(NonCancellable) {
+                center.subtitles.generatedWriteLock.withLock {
+                    if (center.runners[job.id] !== owner) throw CancellationException()
+                    val saved = db.whisper().setRemoteId(
+                        job.id, remoteId, at, job.fingerprint, job.model, job.endpoint, job.createdAt,
+                    )
+                    if (saved != 1 || !owner.isActive) throw CancellationException()
+                }
+            }
+        }
+    }
+
     private suspend fun runQwen3(job: WhisperJobEntity, file: File?, base: String, ticket: InflightCalls.Ticket) {
         try {
             if (Build.VERSION.SDK_INT >= 37 && isLocalNetworkAddress(base) &&
@@ -198,12 +214,13 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
                 if (db.whisper().startQueued(job.id) == 0) return
                 null
             }
+            val saveReceipt = receiptWriter(job)
             val cues = center.client.transcribeQwen3(
                 file, base, audioDurationMs(job, file), ticket, center.jobCredentialModel(job),
                 remoteJob = savedRemote,
                 submittedAt = job.remoteSubmittedAt,
                 onSubmitted = { remote, at ->
-                    withContext(NonCancellable) { db.whisper().setRemoteId(job.id, encodeQwen3RemoteJob(remote), at) }
+                    saveReceipt(encodeQwen3RemoteJob(remote), at)
                 },
             )
             if (!stillActive(job.id)) return
@@ -261,9 +278,8 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
                 val cues = center.qwenFile.transcribe(file, route.base, ticket, token,
                     remoteId, job.remoteSubmittedAt, route.model, route, diagnostics,
                     center.credentials.catalog.rules.current().fileLimit(route.model),
-                ) { id, at ->
-                    withContext(NonCancellable) { db.whisper().setRemoteId(job.id, id, at) }
-                }
+                    onSubmitted = receiptWriter(job),
+                )
                 diagnostics.phase = QwenPhase.PUBLISH
                 publishCues(job, cues, route.endpoint)
             } else {
@@ -296,6 +312,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
     ): GeminiTranscriptResult {
         diagnostics.phase = QwenPhase.PREPARE
         val identity = center.qwenRunIdentity(route, job.fingerprint, job.skipTranslate)
+        val jsonObject = center.credentials.qwenOmniJsonObject(route)
         diagnostics.bilingual = identity.bilingual
         diagnostics.thinking = identity.thinking
         ticket.progress?.phase(ProgressPhase.PREPARING)
@@ -320,7 +337,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
                         coroutineContext.ensureActive()
                         if (!stillActive(job.id)) throw CancellationException()
                         ticket.progress?.phase(ProgressPhase.TRANSCRIBING)
-                        center.qwenAudio.transcribe(chunk, route, identity, background, previous, ticket, token, diagnostics)
+                        center.qwenAudio.transcribe(chunk, route, identity, background, previous, ticket, token, diagnostics, jsonObject)
                     }
                     diagnostics.completeChunk()
                     ticket.progress?.units(chunk.endMs, duration, ProgressUnit.AUDIO_MS)

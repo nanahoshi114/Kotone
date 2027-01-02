@@ -6,6 +6,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,6 +16,47 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
 class HttpSupportTest {
+    @Test
+    fun releasesTicketsWithoutInvalidatingLaterAttempts() = runBlocking {
+        val calls = InflightCalls()
+        val http = OkHttpClient()
+        val request = Request.Builder().url("http://127.0.0.1/").build()
+        val old = calls.prepare("same")
+        val newer = calls.prepare("same")
+        val stale = http.newCall(request)
+        assertFalse(calls.begin(old, stale))
+        assertTrue(stale.isCanceled())
+        calls.cancelWithCoroutine(newer) {
+            repeat(2) {
+                val call = http.newCall(request)
+                assertTrue(calls.begin(newer, call))
+                calls.finish(old)
+                assertFalse(call.isCanceled())
+                calls.end(newer, call)
+            }
+        }
+        val next = calls.prepare("same")
+        assertFalse(calls.begin(newer, http.newCall(request)))
+        val active = http.newCall(request)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            calls.cancelWithCoroutine(next) {
+                assertTrue(calls.begin(next, active))
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        job.cancel()
+        job.join()
+        assertTrue(active.isCanceled())
+        repeat(1000) {
+            calls.cancel("absent-$it")
+            calls.cancelWithCoroutine(calls.prepare("task-$it")) {}
+            calls.execute("shared-$it") { Unit }
+        }
+        assertTrue(runCatching { calls.execute<Unit>("failed") { error("fixture") } }.isFailure)
+        val slots = InflightCalls::class.java.getDeclaredField("slots").also { it.isAccessible = true }
+        assertTrue((slots.get(calls) as Map<*, *>).isEmpty())
+    }
+
     @Test
     fun copiesWholeStreamAndReportsMonotonicProgress() = runBlocking {
         val output = ByteArrayOutputStream()
